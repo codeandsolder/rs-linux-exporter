@@ -1,9 +1,7 @@
 //! HTTP exposition over plain TCP or the shared BTLS stack.
 
-use btls::{
-    pkey::PKey,
-    ssl::{AlpnError, Ssl, SslAcceptor, SslMethod, SslVersion, select_next_proto},
-    x509::X509,
+use btls::ssl::{
+    AlpnError, Ssl, SslAcceptor, SslFiletype, SslMethod, SslVersion, select_next_proto,
 };
 use bytes::Bytes;
 use http_body_util::Full;
@@ -102,18 +100,10 @@ pub async fn handle_request<B>(request: Request<B>, peer: SocketAddr) -> HttpRes
 }
 
 pub fn load_tls(cert: &str, key: &str) -> Result<SslAcceptor, Box<dyn std::error::Error>> {
-    let mut chain = X509::stack_from_pem(&std::fs::read(cert)?)?.into_iter();
-    let leaf = chain
-        .next()
-        .ok_or_else(|| io::Error::other("empty certificate chain"))?;
-    let key = PKey::private_key_from_pem(&std::fs::read(key)?)?;
     let mut acceptor = SslAcceptor::mozilla_intermediate_v5(SslMethod::tls())?;
     acceptor.set_min_proto_version(Some(SslVersion::TLS1_2))?;
-    acceptor.set_certificate(&leaf)?;
-    for cert in chain {
-        acceptor.add_extra_chain_cert(cert)?;
-    }
-    acceptor.set_private_key(&key)?;
+    acceptor.set_certificate_chain_file(cert)?;
+    acceptor.set_private_key_file(key, SslFiletype::PEM)?;
     acceptor.check_private_key()?;
     acceptor.set_alpn_select_callback(|_, offered| {
         select_next_proto(b"\x02h2\x08http/1.1", offered).ok_or(AlpnError::NOACK)

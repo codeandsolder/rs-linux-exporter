@@ -251,6 +251,7 @@ fn write_tls_identity(dir: &Path) {
         hash::MessageDigest,
         pkey::PKey,
         rsa::Rsa,
+        sign::Signer,
         x509::{X509, X509Name, extension::SubjectAlternativeName},
     };
 
@@ -278,8 +279,9 @@ fn write_tls_identity(dir: &Path) {
         .build(&cert.x509v3_context(None, None))
         .expect("subject alternative name");
     cert.append_extension(&san).expect("append SAN");
-    cert.sign(&key, MessageDigest::sha256()).expect("sign");
-    let cert = cert.build();
+    let cert = cert
+        .sign(Signer::new_oneshot(MessageDigest::sha256(), &key).expect("signer"))
+        .expect("sign");
     std::fs::write(
         dir.join("cert.pem"),
         cert.to_pem().expect("certificate PEM"),
