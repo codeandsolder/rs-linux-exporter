@@ -251,6 +251,7 @@ fn write_tls_identity(dir: &Path) {
         hash::MessageDigest,
         pkey::PKey,
         rsa::Rsa,
+        sign::Signer,
         x509::{X509, X509Name, extension::SubjectAlternativeName},
     };
 
@@ -278,8 +279,9 @@ fn write_tls_identity(dir: &Path) {
         .build(&cert.x509v3_context(None, None))
         .expect("subject alternative name");
     cert.append_extension(&san).expect("append SAN");
-    cert.sign(&key, MessageDigest::sha256()).expect("sign");
-    let cert = cert.build();
+    let cert = cert
+        .sign(Signer::new_oneshot(MessageDigest::sha256(), &key).expect("signer"))
+        .expect("sign");
     std::fs::write(
         dir.join("cert.pem"),
         cert.to_pem().expect("certificate PEM"),
@@ -469,13 +471,19 @@ async fn push_delivers_timestamped_gzip_without_a_scrape() {
     assert_eq!(fields.len(), 3);
     assert!(fields[1].parse::<f64>().expect("uptime") >= 0.0);
     assert!(fields[2].parse::<u64>().expect("timestamp") > 0);
+    // Lurkmoar holds the persistent advisory lock for the lifetime of the
+    // metrics worker. Successful delivery must not persist payloads or leave
+    // an interrupted-write staging file.
+    let mut entries = std::fs::read_dir(&spool).expect("read spool directory");
+    let lock = entries
+        .next()
+        .expect("spool lock entry")
+        .expect("spool lock");
+    assert_eq!(lock.file_name(), ".lurkmoar.lock");
+    assert!(lock.file_type().expect("spool lock type").is_file());
     assert!(
-        !spool.exists()
-            || std::fs::read_dir(&spool)
-                .expect("read spool directory")
-                .next()
-                .is_none(),
-        "successful delivery must not write spool files"
+        entries.next().is_none(),
+        "successful delivery must not write spool data"
     );
 }
 
