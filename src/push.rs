@@ -12,25 +12,29 @@ pub fn start(config: &'static AppConfig) -> io::Result<()> {
         return Ok(());
     };
 
-    let client = ClientBuilder::new(url)
-        .timeout(Duration::from_millis(config.push_timeout_ms))
-        .retry_interval(Duration::from_secs(1))
-        .spill_after(Duration::from_secs(config.push_spill_after_seconds))
-        .spool(&config.push_spool_dir, config.push_spool_max_bytes)
-        .build()
-        .map_err(io::Error::other)?;
-    let sender = client.clone();
-    CLIENT.set(client).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "active metrics push already started",
+    CLIENT
+        .set(
+            ClientBuilder::new(url)
+                .timeout(Duration::from_millis(config.push_timeout_ms))
+                .retry_interval(Duration::from_secs(1))
+                .spill_after(Duration::from_secs(config.push_spill_after_seconds))
+                .spool(&config.push_spool_dir, config.push_spool_max_bytes)
+                .build()
+                .map_err(io::Error::other)?,
         )
-    })?;
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "active metrics push already started",
+            )
+        })?;
+    // Successful insertion guarantees initialization for the process lifetime.
+    let sender = CLIENT.wait();
 
     let interval = Duration::from_millis(config.push_interval_ms);
     thread::Builder::new()
         .name("metrics-collect".into())
-        .spawn(move || run_sampler(&sender, interval))
+        .spawn(move || run_sampler(sender, interval))
         .map(|_| ())
 }
 
