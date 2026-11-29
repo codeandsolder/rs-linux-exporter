@@ -20,8 +20,8 @@ hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "time"] }
 # Keep both BTLS revisions identical to the Wreq revision selected by lurkmoar.
-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "5ec10be4668abd5751721a03219354d4d2243473", features = ["static-cxx-runtime"] }
-tokio-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "5ec10be4668abd5751721a03219354d4d2243473" }
+btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416", features = ["static-cxx-runtime"] }
+tokio-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416" }
 netlink-bindings = { version = "0.3.5", features = ["conntrack"] }
 rustix = { version = "1.1", features = ["fs", "net", "system"] }
 toml = "1.0.0"
