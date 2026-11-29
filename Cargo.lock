@@ -719,7 +719,7 @@ dependencies = [
 [[package]]
 name = "lurkmoar"
 version = "0.1.0"
-source = "git+https://github.com/codeandsolder/lurkmoar-rs?rev=07e52f73e804378ac47ed300e7908ecff82a1740#07e52f73e804378ac47ed300e7908ecff82a1740"
+source = "git+https://github.com/codeandsolder/lurkmoar-rs?rev=f495c58f21070a21c98192419775147f45e0c1cc#f495c58f21070a21c98192419775147f45e0c1cc"
 dependencies = [
  "bytes",
  "flate2",
@@ -1713,7 +1713,7 @@ dependencies = [
 [[package]]
 name = "wreq"
 version = "0.16.1"
-source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=581a99d7097b5c8483e3a67dc511b12ca8fed351#581a99d7097b5c8483e3a67dc511b12ca8fed351"
+source = "git+https://github.com/codeandsolder/wreq-exp.git?rev=4848675b1c02e838ca40b6a4d5fbd07990805587#4848675b1c02e838ca40b6a4d5fbd07990805587"
 dependencies = [
  "base64",
  "btls",
