@@ -20,8 +20,8 @@ hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "time"] }
 # Keep both BTLS revisions identical to the Wreq revision selected by lurkmoar.
-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "5ec10be4668abd5751721a03219354d4d2243473", features = ["static-cxx-runtime"] }
-tokio-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "5ec10be4668abd5751721a03219354d4d2243473" }
+btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416", features = ["static-cxx-runtime"] }
+tokio-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416" }
 netlink-bindings = { version = "0.3.5", features = ["conntrack"] }
 rustix = { version = "1.1", features = ["fs", "net", "system"] }
 toml = "1.0.0"
@@ -37,7 +37,7 @@ regex = "1"
 rtime-clock = "0.16.0"
 etc-os-release = { version = "0.2.0", features = ["date"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
-lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "07e52f73e804378ac47ed300e7908ecff82a1740" }
+lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "f495c58f21070a21c98192419775147f45e0c1cc" }
 
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
