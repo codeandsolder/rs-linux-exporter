@@ -399,7 +399,7 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 
 | Metric | Type | Description |
 |---|---|---|
-| `ipmi_sensor_reading` | GaugeVec | IPMI sensor reading (unit label indicates base units) |
+| `ipmi_sensor_reading` | GaugeVec | IPMI analog sensor reading in the unit indicated by its label |
 
 ## mdraid
 
@@ -1437,7 +1437,7 @@ Common section prefixes include:
 `filesystem_files_used`: `mountpoint`, `device`, `fstype`
 `filesystem_stat_success`: `mountpoint`, `device`, `fstype`
 `filesystem_stat_timestamp_seconds`: `mountpoint`, `device`, `fstype`
-`ipmi_sensor_reading`: `sensor`, `type`, `unit`
+`ipmi_sensor_reading`: `sensor`, `sensor_key`, `type`, `unit`
 `mdraid_array_state`: `array`, `state`, `level`
 `mdraid_array_disks`: `array`, `role`
 `mdraid_array_degraded`: `array`

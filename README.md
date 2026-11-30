@@ -62,7 +62,7 @@ and the software reliable.
 | `smart` | ATA/NVMe SMART health, temperature, lifetime counters, endurance/spare state, and ATA attributes via bounded `smartctl -j` |
 | `edac` | Memory error detection (correctable/uncorrectable) |
 | `numa` | NUMA node memory and hit/miss statistics |
-| `ipmi` | IPMI sensor readings via /dev/ipmi0 |
+| `ipmi` | Cached IPMI analog sensor readings via /dev/ipmi0, with freshness and refresh health |
 | `mdraid` | Linux software RAID (md) array status |
 | `netdev_sysfs` | Network interface link state, speed, and duplex from sysfs |
 | `zfs` | OpenZFS ARC statistics plus pool/vdev health, capacity, error, I/O and bandwidth state |
@@ -216,6 +216,13 @@ systemd_max_units = 512
 # restart counts, timers, sockets, system state/version, and virtualization stay
 # enabled in baseline mode.
 systemd_detailed_metrics = false
+
+# IPMI uses a single background refresh, with a total collection deadline
+# and a maximum two-second command receive timeout. A blocked kernel call
+# retains its single worker reservation; scrapes continue independently.
+ipmi_interval_seconds = 30
+ipmi_timeout_ms = 10000
+# IPMI sensor_key encodes owner address:channel:LUN:sensor number.
 
 # SMART refreshes in a single background worker and auto-disables when
 # smartctl is absent. Device series include the smartctl device_type selector.
