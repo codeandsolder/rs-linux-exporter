@@ -325,10 +325,10 @@ fn parse_mounts(contents: &[u8], config: &AppConfig) -> Result<Vec<Mount>, Strin
     let mut mounts: Vec<_> = mounts
         .into_iter()
         .filter(|mount| {
-            !hidden.contains(&mount.id)
-                && !is_pseudo_fs(&mount.fstype)
-                && !(config.ignore_ramfs_filesystems && mount.fstype == "ramfs")
-                && !(config.ignore_loop_devices
+            !(hidden.contains(&mount.id)
+                || is_pseudo_fs(&mount.fstype)
+                || config.ignore_ramfs_filesystems && mount.fstype == "ramfs"
+                || config.ignore_loop_devices
                     && (mount.source.as_encoded_bytes().starts_with(b"/dev/loop")
                         || mount.source == "loop"))
         })
