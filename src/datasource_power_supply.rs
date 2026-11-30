@@ -1,8 +1,8 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_i64;
-use crate::sysfs::{read_i64, read_trimmed};
-use prometheus::GaugeVec;
+use crate::sysfs::{read_i64, read_trimmed, scan_entries};
+use prometheus::{GaugeVec, Registry};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -23,88 +23,100 @@ struct PowerSupplyMetrics {
 }
 
 impl PowerSupplyMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            info: prometheus::register_gauge_vec!(
+            info: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_info",
                 "Power supply information",
-                &["name", "type"]
+                &["name", "type"],
+                registry
             )
             .or_exit("power_supply_info"),
 
-            online: prometheus::register_gauge_vec!(
+            online: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_online",
                 "Power supply online status (1 = online, 0 = offline)",
-                &["name", "type"]
+                &["name", "type"],
+                registry
             )
             .or_exit("power_supply_online"),
 
-            status: prometheus::register_gauge_vec!(
+            status: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_status",
                 "Battery status (1 = active for given state)",
-                &["name", "status"]
+                &["name", "status"],
+                registry
             )
             .or_exit("power_supply_status"),
 
-            capacity_percent: prometheus::register_gauge_vec!(
+            capacity_percent: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_capacity_percent",
                 "Battery capacity in percent",
-                &["name"]
+                &["name"],
+                registry
             )
             .or_exit("power_supply_capacity_percent"),
 
-            voltage_volts: prometheus::register_gauge_vec!(
+            voltage_volts: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_voltage_volts",
                 "Power supply voltage in Volts",
-                &["name", "measurement"]
+                &["name", "measurement"],
+                registry
             )
             .or_exit("power_supply_voltage_volts"),
 
-            current_amps: prometheus::register_gauge_vec!(
+            current_amps: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_current_amps",
                 "Power supply current in Amps (batteries: positive charging, negative discharging)",
-                &["name", "measurement"]
+                &["name", "measurement"],
+                registry
             )
             .or_exit("power_supply_current_amps"),
 
-            power_watts: prometheus::register_gauge_vec!(
+            power_watts: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_power_watts",
                 "Power supply power in Watts",
-                &["name"]
+                &["name"],
+                registry
             )
             .or_exit("power_supply_power_watts"),
 
-            energy_wh: prometheus::register_gauge_vec!(
+            energy_wh: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_energy_wh",
                 "Battery energy in Watt-hours",
-                &["name", "measurement"]
+                &["name", "measurement"],
+                registry
             )
             .or_exit("power_supply_energy_wh"),
 
-            charge_ah: prometheus::register_gauge_vec!(
+            charge_ah: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_charge_ah",
                 "Battery charge in Amp-hours",
-                &["name", "measurement"]
+                &["name", "measurement"],
+                registry
             )
             .or_exit("power_supply_charge_ah"),
 
-            temperature_celsius: prometheus::register_gauge_vec!(
+            temperature_celsius: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_temperature_celsius",
                 "Power supply temperature in Celsius",
-                &["name"]
+                &["name"],
+                registry
             )
             .or_exit("power_supply_temperature_celsius"),
 
-            cycle_count: prometheus::register_gauge_vec!(
+            cycle_count: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_cycle_count",
                 "Battery charge/discharge cycle count when reported by the kernel",
-                &["name"]
+                &["name"],
+                registry
             )
             .or_exit("power_supply_cycle_count"),
-            charge_limit_percent: prometheus::register_gauge_vec!(
+            charge_limit_percent: prometheus::register_gauge_vec_with_registry!(
                 "power_supply_charge_limit_percent",
                 "Configured battery charge ceiling when exposed by power_supply sysfs",
-                &["name"]
+                &["name"],
+                registry
             )
             .or_exit("power_supply_charge_limit_percent"),
         }
@@ -114,7 +126,7 @@ impl PowerSupplyMetrics {
 static POWER_SUPPLY_METRICS: OnceLock<PowerSupplyMetrics> = OnceLock::new();
 
 fn metrics() -> &'static PowerSupplyMetrics {
-    POWER_SUPPLY_METRICS.get_or_init(PowerSupplyMetrics::new)
+    POWER_SUPPLY_METRICS.get_or_init(|| PowerSupplyMetrics::new(prometheus::default_registry()))
 }
 
 fn supply_current_amps(
@@ -215,12 +227,19 @@ fn update_electrical_measurements(
     }
 }
 
-fn update_power_supply(supply_path: &Path, supply_name: &str) {
-    let metrics = metrics();
+fn update_power_supply(
+    metrics: &PowerSupplyMetrics,
+    supply_path: &Path,
+    supply_name: &str,
+) -> CollectionReport {
+    let mut report = CollectionReport::success();
 
     // Read supply type (Battery, Mains, UPS, USB)
-    let supply_type =
-        read_trimmed(&supply_path.join("type")).unwrap_or_else(|| "Unknown".to_string());
+    let Some(supply_type) =
+        read_trimmed(&supply_path.join("type")).filter(|value| !value.is_empty())
+    else {
+        return CollectionReport::error();
+    };
 
     // Set info metric
     metrics
@@ -239,20 +258,31 @@ fn update_power_supply(supply_path: &Path, supply_name: &str) {
     // Battery status (Charging, Discharging, Not charging, Full)
     let status = read_trimmed(&supply_path.join("status"));
     if let Some(status) = status.as_deref() {
-        for state in ["Charging", "Discharging", "Not charging", "Full", "Unknown"] {
+        let known = ["Charging", "Discharging", "Not charging", "Full", "Unknown"];
+        for state in known {
             metrics
                 .status
                 .with_label_values(&[supply_name, state])
-                .set(if status == state { 1.0 } else { 0.0 });
+                .set(f64::from(status == state));
+        }
+        if !known.contains(&status) {
+            metrics
+                .status
+                .with_label_values(&[supply_name, status])
+                .set(1.0);
         }
     }
 
     // Capacity (0-100%)
     if let Some(capacity) = read_i64(&supply_path.join("capacity")) {
-        metrics
-            .capacity_percent
-            .with_label_values(&[supply_name])
-            .set(prometheus_i64(capacity));
+        if (0..=100).contains(&capacity) {
+            metrics
+                .capacity_percent
+                .with_label_values(&[supply_name])
+                .set(prometheus_i64(capacity));
+        } else {
+            report.record_error();
+        }
     }
 
     update_electrical_measurements(
@@ -263,44 +293,17 @@ fn update_power_supply(supply_path: &Path, supply_name: &str) {
         status.as_deref(),
     );
 
-    // Energy (microwatt-hours -> watt-hours)
-    if let Some(energy) = read_i64(&supply_path.join("energy_now")) {
-        metrics
-            .energy_wh
-            .with_label_values(&[supply_name, "now"])
-            .set(prometheus_i64(energy) / 1_000_000.0);
-    }
-    if let Some(energy) = read_i64(&supply_path.join("energy_full")) {
-        metrics
-            .energy_wh
-            .with_label_values(&[supply_name, "full"])
-            .set(prometheus_i64(energy) / 1_000_000.0);
-    }
-    if let Some(energy) = read_i64(&supply_path.join("energy_full_design")) {
-        metrics
-            .energy_wh
-            .with_label_values(&[supply_name, "full_design"])
-            .set(prometheus_i64(energy) / 1_000_000.0);
-    }
-
-    // Charge (microamp-hours -> amp-hours)
-    if let Some(charge) = read_i64(&supply_path.join("charge_now")) {
-        metrics
-            .charge_ah
-            .with_label_values(&[supply_name, "now"])
-            .set(prometheus_i64(charge) / 1_000_000.0);
-    }
-    if let Some(charge) = read_i64(&supply_path.join("charge_full")) {
-        metrics
-            .charge_ah
-            .with_label_values(&[supply_name, "full"])
-            .set(prometheus_i64(charge) / 1_000_000.0);
-    }
-    if let Some(charge) = read_i64(&supply_path.join("charge_full_design")) {
-        metrics
-            .charge_ah
-            .with_label_values(&[supply_name, "full_design"])
-            .set(prometheus_i64(charge) / 1_000_000.0);
+    for (prefix, metric) in [
+        ("energy", &metrics.energy_wh),
+        ("charge", &metrics.charge_ah),
+    ] {
+        for kind in ["now", "full", "full_design"] {
+            if let Some(value) = read_i64(&supply_path.join(format!("{prefix}_{kind}"))) {
+                metric
+                    .with_label_values(&[supply_name, kind])
+                    .set(prometheus_i64(value) / 1_000_000.0);
+            }
+        }
     }
 
     update_battery_policy(metrics, supply_path, supply_name);
@@ -312,6 +315,7 @@ fn update_power_supply(supply_path: &Path, supply_name: &str) {
             .with_label_values(&[supply_name])
             .set(prometheus_i64(temp) / 10.0);
     }
+    report
 }
 
 pub fn update_metrics() -> CollectionReport {
@@ -336,19 +340,17 @@ pub fn update_metrics() -> CollectionReport {
         return CollectionReport::error();
     };
 
-    for entry in entries.flatten() {
+    scan_entries(entries, |entry, report| {
         let Ok(name) = entry.file_name().into_string() else {
-            continue;
+            report.record_error();
+            return;
         };
-
         let Ok(path) = fs::canonicalize(entry.path()) else {
-            continue;
+            report.record_error();
+            return;
         };
-
-        update_power_supply(&path, &name);
-    }
-
-    CollectionReport::success()
+        report.merge(update_power_supply(metrics, &path, &name));
+    })
 }
 
 #[cfg(test)]
@@ -451,9 +453,10 @@ mod tests {
         let supply = create_battery(dir.path(), "BAT_SIGNED", 85, "Discharging");
         fs::write(supply.join("voltage_now"), "12000000\n").unwrap();
         fs::write(supply.join("power_now"), "12000000\n").unwrap();
-        update_power_supply(&supply, "BAT_SIGNED");
+        let metrics = PowerSupplyMetrics::new(&Registry::new());
+        assert!(update_power_supply(&metrics, &supply, "BAT_SIGNED").is_success());
         assert_eq!(
-            metrics()
+            metrics
                 .current_amps
                 .with_label_values(&["BAT_SIGNED", "now"])
                 .get(),
@@ -462,63 +465,81 @@ mod tests {
     }
 
     #[test]
-    fn test_update_power_supply_battery() {
+    fn battery_and_ac_publish_values_and_report_invalid_capacity() {
         let dir = TempDir::new().unwrap();
-        let supply = create_battery(dir.path(), "BAT0", 85, "Discharging");
-        update_power_supply(&supply, "BAT0");
-    }
-
-    #[test]
-    fn test_update_power_supply_ac_adapter() {
-        let dir = TempDir::new().unwrap();
-        let supply = create_ac_adapter(dir.path(), "AC0", 1);
-        update_power_supply(&supply, "AC0");
-    }
-
-    #[test]
-    fn test_update_power_supply_with_voltage() {
-        let dir = TempDir::new().unwrap();
+        let metrics = PowerSupplyMetrics::new(&Registry::new());
         let supply = create_battery(dir.path(), "BAT0", 85, "Charging");
-        fs::write(supply.join("voltage_now"), "12500000\n").unwrap(); // 12.5V
-        fs::write(supply.join("current_now"), "1500000\n").unwrap(); // 1.5A
-
-        update_power_supply(&supply, "BAT0");
-    }
-
-    #[test]
-    fn test_update_power_supply_with_energy() {
-        let dir = TempDir::new().unwrap();
-        let supply = create_battery(dir.path(), "BAT0", 75, "Discharging");
-        fs::write(supply.join("energy_now"), "30000000\n").unwrap(); // 30 Wh
-        fs::write(supply.join("energy_full"), "40000000\n").unwrap(); // 40 Wh
-        fs::write(supply.join("energy_full_design"), "45000000\n").unwrap(); // 45 Wh
-
-        update_power_supply(&supply, "BAT0");
-    }
-
-    #[test]
-    fn test_update_power_supply_missing_type() {
-        let dir = TempDir::new().unwrap();
-        let supply_dir = dir.path().join("BAT0");
-        fs::create_dir_all(&supply_dir).unwrap();
-        // No type file - should use "Unknown"
-        fs::write(supply_dir.join("capacity"), "50\n").unwrap();
-
-        update_power_supply(&supply_dir, "BAT0");
-    }
-    #[test]
-    fn test_update_power_supply_with_charge_limit() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = TempDir::new()?;
-        let supply = create_battery(dir.path(), "BAT_LIMIT", 80, "Not charging");
-        fs::write(supply.join("charge_control_end_threshold"), "80\n")?;
-        update_power_supply(&supply, "BAT_LIMIT");
+        let ac = create_ac_adapter(dir.path(), "AC0", 1);
+        for (file, value) in [
+            ("voltage_now", "12500000"),
+            ("current_now", "1500000"),
+            ("energy_now", "30000000"),
+            ("energy_full", "40000000"),
+            ("energy_full_design", "45000000"),
+            ("charge_now", "2500000"),
+            ("charge_control_end_threshold", "80"),
+        ] {
+            fs::write(supply.join(file), value).unwrap();
+        }
+        assert!(update_power_supply(&metrics, &supply, "BAT0").is_success());
+        assert!(update_power_supply(&metrics, &ac, "AC0").is_success());
         assert_eq!(
-            metrics()
+            metrics
+                .voltage_volts
+                .with_label_values(&["BAT0", "now"])
+                .get(),
+            12.5
+        );
+        assert_eq!(
+            metrics
+                .current_amps
+                .with_label_values(&["BAT0", "now"])
+                .get(),
+            1.5
+        );
+        assert_eq!(
+            metrics.energy_wh.with_label_values(&["BAT0", "now"]).get(),
+            30.0
+        );
+        assert_eq!(
+            metrics.energy_wh.with_label_values(&["BAT0", "full"]).get(),
+            40.0
+        );
+        assert_eq!(
+            metrics
+                .energy_wh
+                .with_label_values(&["BAT0", "full_design"])
+                .get(),
+            45.0
+        );
+        assert_eq!(
+            metrics.charge_ah.with_label_values(&["BAT0", "now"]).get(),
+            2.5
+        );
+        assert_eq!(
+            metrics
                 .charge_limit_percent
-                .with_label_values(&["BAT_LIMIT"])
+                .with_label_values(&["BAT0"])
                 .get(),
             80.0
         );
-        Ok(())
+        assert_eq!(
+            metrics.online.with_label_values(&["AC0", "Mains"]).get(),
+            1.0
+        );
+        fs::write(supply.join("capacity"), "101").unwrap();
+        assert_eq!(
+            update_power_supply(&metrics, &supply, "BAT0").error_count(),
+            1
+        );
+    }
+
+    #[test]
+    fn missing_type_does_not_fabricate_supply_identity() {
+        let dir = TempDir::new().unwrap();
+        let registry = Registry::new();
+        let metrics = PowerSupplyMetrics::new(&registry);
+        assert!(!update_power_supply(&metrics, dir.path(), "BAT0").is_success());
+        assert!(registry.gather().is_empty());
     }
 }

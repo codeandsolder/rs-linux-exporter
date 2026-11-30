@@ -2,7 +2,7 @@ use crate::collection::CollectionReport;
 use crate::config::AppConfig;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_i64;
-use crate::sysfs::{read_i64, read_trimmed};
+use crate::sysfs::{read_i64, read_trimmed, scan_entries};
 use prometheus::GaugeVec;
 use std::fs;
 use std::path::Path;
@@ -201,15 +201,16 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
         return CollectionReport::error();
     };
 
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if should_skip_interface(&name, config) {
-            continue;
+    scan_entries(entries, |entry, report| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            report.record_error();
+            return;
+        };
+        if !should_skip_interface(name, config) {
+            update_interface(metrics, &entry.path(), name);
         }
-        update_interface(metrics, &entry.path(), &name);
-    }
-
-    CollectionReport::success()
+    })
 }
 
 #[cfg(test)]

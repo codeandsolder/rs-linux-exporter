@@ -246,7 +246,6 @@ struct ProcedureSpec<'a> {
     proto: &'a str,
     names: &'a [&'a str],
     minimum: usize,
-    pad_known: bool,
 }
 
 fn push_counted_procedures<F: Copy>(
@@ -261,7 +260,6 @@ fn push_counted_procedures<F: Copy>(
         proto,
         names,
         minimum,
-        pad_known,
     } = spec;
     let Some((&declared, samples)) = values.split_first() else {
         return Err(format!("line {line_number}: {key} has no procedure count"));
@@ -274,19 +272,9 @@ fn push_counted_procedures<F: Copy>(
             samples.len()
         ));
     }
-    let emitted = if pad_known {
-        names.len().max(samples.len())
-    } else {
-        samples.len()
-    };
-    for index in 0..emitted {
+    for (index, &value) in samples.iter().enumerate() {
         let method = method_name(names, index);
-        push_counter(
-            counters,
-            family,
-            &[proto, method.as_str()],
-            samples.get(index).copied().unwrap_or(0),
-        );
+        push_counter(counters, family, &[proto, method.as_str()], value);
     }
     Ok(())
 }
@@ -351,19 +339,16 @@ fn parse_client_procedure_line(
             proto: "2",
             names: V2_METHODS,
             minimum: V2_METHODS.len(),
-            pad_known: false,
         },
         "proc3" => ProcedureSpec {
             proto: "3",
             names: V3_METHODS,
             minimum: V3_METHODS.len(),
-            pad_known: false,
         },
         "proc4" => ProcedureSpec {
             proto: "4",
             names: CLIENT_V4_METHODS,
             minimum: 0,
-            pad_known: true,
         },
         _ => unreachable!("client procedure keys are exhaustively matched"),
     };
@@ -375,6 +360,19 @@ fn parse_client_procedure_line(
         key,
         spec,
     )
+}
+
+fn reject_duplicate_samples<F: Eq + Hash>(samples: &[CounterSample<F>]) -> Result<(), String> {
+    let mut keys = HashSet::with_capacity(samples.len());
+    for sample in samples {
+        if !keys.insert(&sample.key) {
+            return Err(format!(
+                "duplicate NFS counter labels {:?}",
+                sample.key.labels
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_client(contents: &str) -> Result<ClientSnapshot, String> {
@@ -409,6 +407,7 @@ fn parse_client(contents: &str) -> Result<ClientSnapshot, String> {
     if snapshot.counters.is_empty() {
         return Err("no recognized NFS client metrics found".to_string());
     }
+    reject_duplicate_samples(&snapshot.counters)?;
     Ok(snapshot)
 }
 
@@ -553,25 +552,21 @@ fn parse_server_procedure_line(
             proto: "2",
             names: V2_METHODS,
             minimum: V2_METHODS.len(),
-            pad_known: false,
         },
         "proc3" => ProcedureSpec {
             proto: "3",
             names: V3_METHODS,
             minimum: V3_METHODS.len(),
-            pad_known: false,
         },
         "proc4" => ProcedureSpec {
             proto: "4",
             names: &["Null", "Compound"],
             minimum: 2,
-            pad_known: false,
         },
         "proc4ops" => ProcedureSpec {
             proto: "4",
             names: SERVER_V4_METHODS,
             minimum: 39,
-            pad_known: false,
         },
         _ => unreachable!("server procedure keys are exhaustively matched"),
     };
@@ -587,6 +582,7 @@ fn parse_server_procedure_line(
 
 fn parse_server(contents: &str) -> Result<ServerSnapshot, String> {
     let mut snapshot = ServerSnapshot::default();
+    let mut seen = HashSet::new();
     for (line_index, line) in contents.lines().enumerate() {
         let line_number = line_index + 1;
         let line = line.trim();
@@ -597,6 +593,11 @@ fn parse_server(contents: &str) -> Result<ServerSnapshot, String> {
         let key = fields
             .next()
             .ok_or_else(|| format!("line {line_number}: missing metric key"))?;
+        if matches!(key, "th" | "ra") && !seen.insert(key) {
+            return Err(format!(
+                "line {line_number}: duplicate NFS server row {key:?}"
+            ));
+        }
         let raw = fields.collect::<Vec<_>>();
         if key == "th" {
             parse_server_thread(&mut snapshot, line_number, &raw)?;
@@ -625,6 +626,7 @@ fn parse_server(contents: &str) -> Result<ServerSnapshot, String> {
     if snapshot.counters.is_empty() && snapshot.server_threads.is_none() {
         return Err("no recognized NFS server metrics found".to_string());
     }
+    reject_duplicate_samples(&snapshot.counters)?;
     Ok(snapshot)
 }
 
@@ -948,9 +950,7 @@ fn update_client_from_path(path: &Path) -> CollectionReport {
             if debug_enabled() {
                 eprintln!("nfs: failed to read {}: {error}", path.display());
             }
-            let mut report = client_metrics().clear();
-            report.record_error();
-            return report;
+            return CollectionReport::error();
         }
     };
     match parse_client(&contents) {
@@ -959,9 +959,7 @@ fn update_client_from_path(path: &Path) -> CollectionReport {
             if debug_enabled() {
                 eprintln!("nfs: failed to parse {}: {error}", path.display());
             }
-            let mut report = client_metrics().clear();
-            report.record_error();
-            report
+            CollectionReport::error()
         }
     }
 }
@@ -976,9 +974,7 @@ fn update_server_from_path(path: &Path) -> CollectionReport {
             if debug_enabled() {
                 eprintln!("nfsd: failed to read {}: {error}", path.display());
             }
-            let mut report = server_metrics().clear();
-            report.record_error();
-            return report;
+            return CollectionReport::error();
         }
     };
     match parse_server(&contents) {
@@ -987,9 +983,7 @@ fn update_server_from_path(path: &Path) -> CollectionReport {
             if debug_enabled() {
                 eprintln!("nfsd: failed to parse {}: {error}", path.display());
             }
-            let mut report = server_metrics().clear();
-            report.record_error();
-            report
+            CollectionReport::error()
         }
     }
 }
@@ -1073,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn client_v4_short_lists_are_padded_and_future_fields_retained() {
+    fn client_v4_short_lists_do_not_fabricate_unreported_operations() {
         let short = parse_client("proc4 2 7 8\n").unwrap();
         assert_eq!(
             find_client(&short, ClientFamily::Requests, &["4", "Null"]),
@@ -1081,7 +1075,7 @@ mod tests {
         );
         assert_eq!(
             find_client(&short, ClientFamily::Requests, &["4", "Write"]),
-            Some(0)
+            None
         );
         let future = parse_client(&format!(
             "proc4 {} {}\n",
@@ -1138,6 +1132,14 @@ mod tests {
         assert!(parse_server("rc 1 2\n").is_err());
         assert!(parse_client("future text 2.5 nope\nrpc 1 2 3\n").is_ok());
         assert!(parse_server("future text 2.5 nope\nth 4\n").is_ok());
+    }
+
+    #[test]
+    fn rejects_duplicate_series_before_counter_accumulation() {
+        assert!(parse_client("rpc 1 2 3\nrpc 4 5 6\n").is_err());
+        assert!(parse_client("proc4 2 1 2\nproc4 2 3 4\n").is_err());
+        assert!(parse_server("th 1\nth 2\n").is_err());
+        assert!(parse_server("rc 1 2 3\nrc 4 5 6\n").is_err());
     }
 
     #[test]
