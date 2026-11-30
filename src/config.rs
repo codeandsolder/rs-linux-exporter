@@ -140,6 +140,8 @@ pub enum ConfigError {
     InvalidPushSpoolDir(String),
     InvalidPushSpoolMaxBytes,
     InvalidPushUrl(String),
+    InvalidIpmiInterval,
+    InvalidIpmiTimeout,
     InvalidSmartInterval,
     InvalidSmartTimeout,
     InvalidJournalInterval,
@@ -188,6 +190,8 @@ impl ConfigError {
             Self::InvalidPushSpoolMaxBytes => {
                 Some("push_spool_max_bytes must be greater than zero")
             }
+            Self::InvalidIpmiInterval => Some("ipmi_interval_seconds must be between 1 and 3600"),
+            Self::InvalidIpmiTimeout => Some("ipmi_timeout_ms must be between 10 and 120000"),
             Self::InvalidSmartInterval => {
                 Some("smart_interval_seconds must be between 5 and 86400")
             }
@@ -439,6 +443,8 @@ pub struct AppConfig {
     pub cgroup_max_units: usize,
     pub cgroup_detailed_metrics: bool,
     pub sccache_binary: String,
+    pub ipmi_interval_seconds: u64,
+    pub ipmi_timeout_ms: u64,
     pub smartctl_binary: String,
     pub smart_interval_seconds: u64,
     pub smartctl_timeout_ms: u64,
@@ -504,6 +510,8 @@ impl Default for AppConfig {
             cgroup_max_units: 256,
             cgroup_detailed_metrics: false,
             sccache_binary: "sccache".to_string(),
+            ipmi_interval_seconds: 30,
+            ipmi_timeout_ms: 10_000,
             smartctl_binary: "smartctl".to_string(),
             smart_interval_seconds: 60,
             smartctl_timeout_ms: 5_000,
@@ -685,6 +693,16 @@ impl AppConfig {
         Ok(())
     }
 
+    fn validate_ipmi_settings(&self) -> Result<(), ConfigError> {
+        if !(1..=3_600).contains(&self.ipmi_interval_seconds) {
+            return Err(ConfigError::InvalidIpmiInterval);
+        }
+        if !(10..=120_000).contains(&self.ipmi_timeout_ms) {
+            return Err(ConfigError::InvalidIpmiTimeout);
+        }
+        Ok(())
+    }
+
     fn validate_smart_settings(&self) -> Result<(), ConfigError> {
         if !(5..=86_400).contains(&self.smart_interval_seconds) {
             return Err(ConfigError::InvalidSmartInterval);
@@ -788,6 +806,7 @@ impl AppConfig {
         self.validate_probe_settings()?;
         self.validate_systemd_settings()?;
         self.validate_tailscale_settings()?;
+        self.validate_ipmi_settings()?;
         self.validate_smart_settings()?;
         self.validate_journal_settings()?;
         self.validate_push_settings()?;
@@ -1065,6 +1084,27 @@ mod tests {
         assert_eq!(config.sccache_timeout_ms, 1_000);
         assert!(!config.sccache_collect_dist_status);
         assert_eq!(config.validate_sccache_settings(), Ok(()));
+    }
+
+    #[test]
+    fn ipmi_settings_are_bounded() {
+        assert!(AppConfig::default().validate_ipmi_settings().is_ok());
+        let bad_interval = AppConfig {
+            ipmi_interval_seconds: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            bad_interval.validate_ipmi_settings(),
+            Err(ConfigError::InvalidIpmiInterval)
+        );
+        let bad_timeout = AppConfig {
+            ipmi_timeout_ms: 120_001,
+            ..Default::default()
+        };
+        assert_eq!(
+            bad_timeout.validate_ipmi_settings(),
+            Err(ConfigError::InvalidIpmiTimeout)
+        );
     }
 
     #[test]

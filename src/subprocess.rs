@@ -110,18 +110,18 @@ impl CommandOutput {
     }
 }
 
-struct Output<R> {
+struct Output<'a, R> {
     reader: R,
-    bytes: Vec<u8>,
+    bytes: &'a mut Vec<u8>,
     eof: bool,
 }
 
-impl<R: Read + AsFd> Output<R> {
-    fn new(reader: R) -> io::Result<Self> {
+impl<'a, R: Read + AsFd> Output<'a, R> {
+    fn new(reader: R, bytes: &'a mut Vec<u8>) -> io::Result<Self> {
         fcntl_setfl(&reader, fcntl_getfl(&reader)? | OFlags::NONBLOCK)?;
         Ok(Self {
             reader,
-            bytes: Vec::new(),
+            bytes,
             eof: false,
         })
     }
@@ -134,10 +134,13 @@ impl<R: Read + AsFd> Output<R> {
         match self.reader.read(&mut buffer) {
             Ok(0) => self.eof = true,
             Ok(n) => {
-                if (self.bytes.len() as u64).saturating_add(n as u64) > limit {
+                let available = usize::try_from(limit.saturating_sub(self.bytes.len() as u64))
+                    .unwrap_or(usize::MAX);
+                let captured = n.min(available);
+                self.bytes.extend_from_slice(&buffer[..captured]);
+                if captured < n {
                     return Err(CommandError::new(description, Failure::OutputLimit(limit)));
                 }
-                self.bytes.extend_from_slice(&buffer[..n]);
             }
             Err(error)
                 if matches!(
@@ -172,7 +175,8 @@ fn collect_output(
     timeout: Duration,
     limit: u64,
     description: &str,
-) -> Result<CommandOutput, CommandError> {
+    pipes: &mut CapturedPipes,
+) -> Result<ExitStatus, CommandError> {
     let stdout = child
         .stdout
         .take()
@@ -181,9 +185,9 @@ fn collect_output(
         .stderr
         .take()
         .ok_or_else(|| CommandError::new(&format!("{description} stderr"), Failure::MissingPipe))?;
-    let mut stdout = Output::new(stdout)
+    let mut stdout = Output::new(stdout, &mut pipes.stdout)
         .map_err(|error| CommandError::io(format!("configure {description} stdout"), error))?;
-    let mut stderr = Output::new(stderr)
+    let mut stderr = Output::new(stderr, &mut pipes.stderr)
         .map_err(|error| CommandError::io(format!("configure {description} stderr"), error))?;
     let stdout_description = format!("{description} stdout");
     let stderr_description = format!("{description} stderr");
@@ -218,23 +222,29 @@ fn collect_output(
     }
 
     let duration = remaining(start, timeout, description)?;
-    let status = child
+    child
         .wait_timeout(duration)
         .map_err(|error| CommandError::io(format!("wait for {description}"), error))?
-        .ok_or_else(|| CommandError::new(description, Failure::Timeout(timeout)))?;
-    Ok(CommandOutput {
-        status,
-        stdout: stdout.bytes,
-        stderr: stderr.bytes,
-    })
+        .ok_or_else(|| CommandError::new(description, Failure::Timeout(timeout)))
 }
 
-pub fn run_bounded_output(
+#[derive(Default)]
+struct CapturedPipes {
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct Capture {
+    pipes: CapturedPipes,
+    status: Result<ExitStatus, CommandError>,
+}
+
+fn run_capture(
     mut command: Command,
     timeout: Duration,
     max_output_bytes: u64,
     description: &str,
-) -> Result<CommandOutput, CommandError> {
+) -> Result<Capture, CommandError> {
     let start = Instant::now();
     let mut child = command
         .process_group(0)
@@ -242,17 +252,70 @@ pub fn run_bounded_output(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| CommandError::io(format!("start {description}"), error))?;
-    match collect_output(&mut child, start, timeout, max_output_bytes, description) {
-        Ok(output) => Ok(output),
-        Err(error) => {
-            // The leader has not been reaped. Kill the group before reaping so
-            // descendants holding inherited pipes are also stopped.
-            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-            let _ = child.kill();
-            let _ = child.wait();
-            Err(error)
-        }
+    let mut pipes = CapturedPipes::default();
+    let status = collect_output(
+        &mut child,
+        start,
+        timeout,
+        max_output_bytes,
+        description,
+        &mut pipes,
+    );
+    if status.is_err() {
+        // The leader has not been reaped. Kill the group before reaping so
+        // descendants holding inherited pipes are also stopped.
+        let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+        let _ = child.kill();
+        let _ = child.wait();
     }
+    Ok(Capture { pipes, status })
+}
+
+pub fn run_bounded_output(
+    command: Command,
+    timeout: Duration,
+    max_output_bytes: u64,
+    description: &str,
+) -> Result<CommandOutput, CommandError> {
+    let Capture { pipes, status } = run_capture(command, timeout, max_output_bytes, description)?;
+    Ok(CommandOutput {
+        status: status?,
+        stdout: pipes.stdout,
+        stderr: pipes.stderr,
+    })
+}
+
+/// Captured stdout prefix and the independent command completion result.
+/// Consumers must only commit complete, validated records from the prefix.
+/// A timeout, byte cap or nonzero exit never discards already captured bytes.
+#[derive(Debug)]
+pub struct CommandPrefix {
+    pub stdout: Vec<u8>,
+    pub completion: Result<(), CommandError>,
+}
+
+pub fn run_bounded_prefix(
+    command: Command,
+    timeout: Duration,
+    max_output_bytes: u64,
+    description: &str,
+) -> Result<CommandPrefix, CommandError> {
+    let Capture { pipes, status } = run_capture(command, timeout, max_output_bytes, description)?;
+    let completion = match status {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(CommandError::new(
+            description,
+            Failure::Exit {
+                status,
+                stderr: String::from_utf8_lossy(&pipes.stderr).trim().to_owned(),
+            },
+        )),
+        Err(error) => Err(error),
+    };
+    Ok(CommandPrefix {
+        stdout: pipes.stdout,
+        completion,
+    })
 }
 
 pub fn run_bounded(
@@ -332,6 +395,26 @@ mod tests {
             .expect_err("inherited pipe must time out");
         assert!(matches!(error.failure, Failure::Timeout(_)), "{error}");
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn bounded_prefix_preserves_captured_bytes_on_limit_and_nonzero_exit() {
+        let mut command = Command::new("sh");
+        let _args = command.args(["-c", "printf 123456789"]);
+        let prefix = run_bounded_prefix(command, Duration::from_secs(1), 5, "limited command")
+            .expect("spawn");
+        assert_eq!(prefix.stdout, b"12345");
+        assert!(matches!(
+            prefix.completion.expect_err("limited").failure,
+            Failure::OutputLimit(5)
+        ));
+
+        let mut command = Command::new("sh");
+        let _args = command.args(["-c", "printf useful; exit 2"]);
+        let prefix = run_bounded_prefix(command, Duration::from_secs(1), 1024, "failed command")
+            .expect("spawn");
+        assert_eq!(prefix.stdout, b"useful");
+        assert_eq!(prefix.completion.expect_err("nonzero").exit_code(), Some(2));
     }
 
     #[test]
