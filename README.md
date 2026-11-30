@@ -218,8 +218,8 @@ systemd_max_units = 512
 systemd_detailed_metrics = false
 
 # SMART refreshes in a single background worker and auto-disables when
-# smartctl is absent. Device series include the smartctl device_type selector. Direct ATA access may require
-# CAP_SYS_RAWIO under a hardened systemd service.
+# smartctl is absent. Device series include the smartctl device_type selector.
+# Direct ATA access may require CAP_SYS_RAWIO under a hardened systemd service.
 smartctl_binary = "smartctl"
 smart_interval_seconds = 60
 smartctl_timeout_ms = 5000
