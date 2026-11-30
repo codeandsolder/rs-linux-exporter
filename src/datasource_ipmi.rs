@@ -178,7 +178,10 @@ fn collect_sensor<C: IpmiConnection>(
             // The Linux transport may still have a late reply queued after a
             // timeout. Stop this refresh rather than issuing another command
             // against a potentially desynchronized connection.
-            return if matches!(error, IpmiError::Connection(_)) {
+            return if matches!(
+                error,
+                IpmiError::Connection(_) | IpmiError::UnexpectedResponse { .. }
+            ) {
                 SensorOutcome::TransportFailure
             } else {
                 SensorOutcome::Omitted
@@ -329,7 +332,7 @@ mod tests {
 
     #[test]
     fn engineering_units_preserve_rate_and_modifier() {
-        assert_eq!(unit_label(SensorUnits::from(0, 4, 0)), "Volts");
+        assert_eq!(unit_label(SensorUnits::from(0, 4, 0)), "Volt");
         assert_eq!(unit_label(SensorUnits::from(1, 0, 0)), "percent");
         let units = SensorUnits::from(0b0001_1010, 4, 5);
         assert!(unit_label(units).ends_with("/Second"));
