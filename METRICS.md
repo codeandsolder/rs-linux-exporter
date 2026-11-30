@@ -32,6 +32,9 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `metrics_requests_denied_total` | Counter | Total number of metrics endpoint requests denied by authentication or ACL |
 | `node_scrape_collector_duration_seconds` | GaugeVec | node_exporter-compatible duration of each enabled collector scrape |
 | `node_scrape_collector_success` | GaugeVec | node_exporter-compatible success state for each enabled collector (1 = success) |
+| `background_collector_refresh_in_progress` | GaugeVec | Whether a background collector refresh is in progress. |
+| `background_collector_refresh_success` | GaugeVec | Whether the most recently completed background collector refresh succeeded. |
+| `background_collector_refresh_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently completed background collector refresh. |
 
 ## cgroup
 
@@ -176,7 +179,6 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 | `probe_traceroute_hop_rtt_seconds` | GaugeVec | RTT keyed only by stable target + hop position |
 | `probe_traceroute_hop_info` | GaugeVec | Address identity observed at a hop; intentionally churns when the route changes |
 | `probe_last_refresh_timestamp_seconds` | GaugeVec | Unix timestamp of the last completed active probe |
-| `probe_refresh_in_progress` | Gauge | Whether the background probe worker is currently refreshing targets |
 
 Traceroutes never run on the scrape path. A scrape starts a background refresh when the cache is stale and immediately serves the previous completed snapshot. Keeping the address out of the RTT metric avoids replacing every latency series on a path change; only the companion `_info{address=...}` identity series churns.
 
@@ -204,7 +206,6 @@ Traceroutes never run on the scrape path. A scrape starts a background refresh w
 | `tailscale_peer_external_traceroute_hop_rtt_seconds` | GaugeVec | Underlay RTT keyed by peer + stable hop position |
 | `tailscale_peer_external_traceroute_hop_info` | GaugeVec | Underlay address observed at each hop position |
 | `tailscale_last_refresh_timestamp_seconds` | Gauge | Unix timestamp of the last completed Tailscale refresh |
-| `tailscale_refresh_in_progress` | Gauge | Whether a background Tailscale refresh is currently running |
 
 Tailscale status/netcheck and active probes refresh in the background. Public endpoints come from `tailscale netcheck --format=json`; peer direct endpoints come from `tailscale status --json`. External traceroute targets the peer's current public `CurAddr` address rather than its Tailscale overlay address.
 
@@ -855,6 +856,12 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 ### node_scrape_collector_duration_seconds labels: `collector`
 
 ### node_scrape_collector_success labels: `collector`
+
+### background_collector_refresh_in_progress labels: `collector`
+
+### background_collector_refresh_success labels: `collector`
+
+### background_collector_refresh_timestamp_seconds labels: `collector`
 
 ### procfs (raw metric families)
 

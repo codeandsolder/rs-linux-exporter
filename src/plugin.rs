@@ -1,15 +1,17 @@
 use prometheus::proto::{Counter, Gauge, LabelPair, Metric, MetricFamily, MetricType, Untyped};
+use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
+use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const MAX_MESSAGE_BYTES: usize = 1 << 20;
 const MAX_PLUGINS: usize = 64;
 const MAX_METRICS_PER_PLUGIN: usize = 256;
@@ -17,6 +19,7 @@ const MAX_SAMPLES_PER_METRIC: usize = 4_096;
 const MAX_LABELS_PER_SAMPLE: usize = 16;
 const MAX_TTL_SECONDS: u64 = 3_600;
 const MESSAGE_TIMEOUT: Duration = Duration::from_secs(2);
+const EXPIRED_HEALTH_RETENTION: Duration = Duration::from_secs(3_600);
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -58,15 +61,80 @@ struct Ack<'a> {
     error: Option<&'a str>,
 }
 
+#[derive(Clone)]
 struct StoredSnapshot {
-    snapshot: PluginSnapshot,
     received: Instant,
+    ttl: Duration,
+    families: Option<Arc<[MetricFamily]>>,
 }
 
-static SNAPSHOTS: OnceLock<Mutex<HashMap<String, Arc<StoredSnapshot>>>> = OnceLock::new();
+impl StoredSnapshot {
+    fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.received)
+    }
 
-fn snapshots() -> &'static Mutex<HashMap<String, Arc<StoredSnapshot>>> {
-    SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
+    fn is_valid(&self, now: Instant) -> bool {
+        self.age(now) < self.ttl
+    }
+}
+
+#[derive(Default)]
+struct SnapshotStore {
+    entries: HashMap<String, StoredSnapshot>,
+}
+
+impl SnapshotStore {
+    fn expire(&mut self, now: Instant) {
+        self.entries.retain(|_, entry| {
+            let age = entry.age(now);
+            if age >= entry.ttl {
+                entry.families = None;
+            }
+            age < entry.ttl + EXPIRED_HEALTH_RETENTION
+        });
+    }
+
+    fn insert(
+        &mut self,
+        plugin: String,
+        ttl: Duration,
+        families: Arc<[MetricFamily]>,
+        now: Instant,
+    ) -> Result<(), String> {
+        self.expire(now);
+        if !self.entries.contains_key(&plugin) && self.entries.len() >= MAX_PLUGINS {
+            // Reclaim expired health records, never evict a valid publisher.
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| !entry.is_valid(now))
+                .min_by(|(left_name, left), (right_name, right)| {
+                    (left.received, left_name).cmp(&(right.received, right_name))
+                })
+                .map(|(name, _)| name.clone());
+            let Some(oldest) = oldest else {
+                return Err(format!(
+                    "plugin limit of {MAX_PLUGINS} active publishers reached"
+                ));
+            };
+            let _expired = self.entries.remove(&oldest);
+        }
+        let _previous = self.entries.insert(
+            plugin,
+            StoredSnapshot {
+                received: now,
+                ttl,
+                families: Some(families),
+            },
+        );
+        Ok(())
+    }
+}
+
+static SNAPSHOTS: OnceLock<Mutex<SnapshotStore>> = OnceLock::new();
+
+fn snapshots() -> &'static Mutex<SnapshotStore> {
+    SNAPSHOTS.get_or_init(|| Mutex::new(SnapshotStore::default()))
 }
 
 fn valid_name(value: &str) -> bool {
@@ -183,21 +251,20 @@ fn validate_snapshot(snapshot: &PluginSnapshot) -> Result<(), String> {
 
 fn store_snapshot(snapshot: PluginSnapshot) -> Result<(), String> {
     validate_snapshot(&snapshot)?;
-    let mut stored = snapshots()
+    let families = snapshot
+        .metrics
+        .iter()
+        .filter_map(|metric| metric_family(&snapshot.plugin, metric))
+        .collect::<Arc<[_]>>();
+    snapshots()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !stored.contains_key(&snapshot.plugin) && stored.len() >= MAX_PLUGINS {
-        return Err(format!("plugin limit of {MAX_PLUGINS} reached"));
-    }
-    let _previous_snapshot = stored.insert(
-        snapshot.plugin.clone(),
-        Arc::new(StoredSnapshot {
-            snapshot,
-            received: Instant::now(),
-        }),
-    );
-    drop(stored);
-    Ok(())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(
+            snapshot.plugin,
+            Duration::from_secs(snapshot.ttl_seconds),
+            families,
+            Instant::now(),
+        )
 }
 
 fn label_pair(name: &str, value: &str) -> LabelPair {
@@ -235,12 +302,19 @@ fn build_metric(sample: &PluginSample, metric_type: PluginMetricType) -> Metric 
     metric
 }
 
+// A length prefix makes the pair (plugin, metric) injective, including
+// names containing underscores. Exporter-owned families and health use
+// separate namespaces.
+fn family_name(plugin: &str, metric: &str) -> String {
+    format!("plugin_metric_{}_{plugin}_{metric}", plugin.len())
+}
+
 fn metric_family(plugin: &str, metric: &PluginMetric) -> Option<MetricFamily> {
     if metric.samples.is_empty() {
         return None;
     }
     let mut family = MetricFamily::default();
-    family.set_name(format!("{plugin}_{}", metric.name));
+    family.set_name(family_name(plugin, &metric.name));
     family.set_help(metric.help.clone());
     family.set_field_type(match metric.metric_type {
         PluginMetricType::Counter => MetricType::COUNTER,
@@ -278,29 +352,26 @@ fn health_family(name: &str, help: &str, samples: Vec<(&str, f64)>) -> MetricFam
 }
 
 pub fn metric_families() -> Vec<MetricFamily> {
+    let now = Instant::now();
     let stored: Vec<_> = {
-        let guard = snapshots()
+        let mut guard = snapshots()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.values().cloned().collect()
+        guard.expire(now);
+        guard
+            .entries
+            .iter()
+            .map(|(name, entry)| (name.clone(), entry.clone()))
+            .collect()
     };
     let mut families = Vec::new();
     let mut ages = Vec::new();
     let mut valid = Vec::new();
-    for stored in &stored {
-        let plugin = stored.snapshot.plugin.as_str();
-        let age = stored.received.elapsed();
-        let is_valid = age <= Duration::from_secs(stored.snapshot.ttl_seconds);
-        ages.push((plugin, age.as_secs_f64()));
-        valid.push((plugin, if is_valid { 1.0 } else { 0.0 }));
-        if is_valid {
-            families.extend(
-                stored
-                    .snapshot
-                    .metrics
-                    .iter()
-                    .filter_map(|metric| metric_family(plugin, metric)),
-            );
+    for (plugin, entry) in &stored {
+        ages.push((plugin.as_str(), entry.age(now).as_secs_f64()));
+        valid.push((plugin.as_str(), if entry.is_valid(now) { 1.0 } else { 0.0 }));
+        if let Some(payload) = &entry.families {
+            families.extend(payload.iter().cloned());
         }
     }
     if !ages.is_empty() {
@@ -406,41 +477,116 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), String> {
     }
 }
 
-fn prepare_socket(path: &Path) -> Result<UnixListener, String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "create plugin socket directory {}: {error}",
-                parent.display()
-            )
-        })?;
+struct BoundSocket {
+    listener: UnixListener,
+    // Cooperating instances serialize stale-socket inspection and binding.
+    // Keep the lock for the entire listening lifetime. Never unlink the lock.
+    _lock: fs::File,
+}
+
+fn lock_socket_path(path: &Path) -> Result<fs::File, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "plugin socket has no parent".to_owned())?;
+    fs::create_dir_all(parent).map_err(|error| {
+        format!(
+            "create plugin socket directory {}: {error}",
+            parent.display()
+        )
+    })?;
+    let metadata = fs::metadata(parent).map_err(|error| {
+        format!(
+            "inspect plugin socket directory {}: {error}",
+            parent.display()
+        )
+    })?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o022 != 0
+    {
+        return Err(format!(
+            "plugin socket directory {} must be owned by the exporter and not writable by other users",
+            parent.display()
+        ));
     }
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.file_type().is_socket() {
+    let mut name = path
+        .file_name()
+        .ok_or_else(|| "plugin socket has no filename".to_owned())?
+        .to_os_string();
+    name.push(".lock");
+    let lock_path = path.with_file_name(name);
+    let lock = open(
+        &lock_path,
+        OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::RUSR | Mode::WUSR,
+    )
+    .map(fs::File::from)
+    .map_err(|error| format!("open plugin socket lock {}: {error}", lock_path.display()))?;
+    let metadata = lock
+        .metadata()
+        .map_err(|error| format!("inspect plugin socket lock: {error}"))?;
+    if !metadata.is_file() || metadata.uid() != rustix::process::geteuid().as_raw() {
+        return Err(format!(
+            "invalid plugin socket lock {}",
+            lock_path.display()
+        ));
+    }
+    flock(&lock, FlockOperation::NonBlockingLockExclusive)
+        .map_err(|error| format!("lock plugin socket {}: {error}", path.display()))?;
+    Ok(lock)
+}
+
+fn check_stale_socket(path: &Path, metadata: &fs::Metadata) -> Result<(), String> {
+    if !metadata.file_type().is_socket() {
+        return Err(format!(
+            "plugin socket path {} exists and is not a socket",
+            path.display()
+        ));
+    }
+    let probe = socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(|error| format!("create plugin socket probe: {error}"))?;
+    let address = SocketAddrUnix::new(path)
+        .map_err(|error| format!("invalid plugin socket address {}: {error}", path.display()))?;
+    match connect(&probe, &address) {
+        Err(rustix::io::Errno::CONNREFUSED) => {
+            // Only remove the same inode we inspected. The parent-directory
+            // ownership and lifetime lock prevent other exporter instances
+            // from changing it between this verification and bind.
+            let current = fs::symlink_metadata(path)
+                .map_err(|error| format!("recheck plugin socket {}: {error}", path.display()))?;
+            if !current.file_type().is_socket()
+                || current.dev() != metadata.dev()
+                || current.ino() != metadata.ino()
+            {
                 return Err(format!(
-                    "plugin socket path {} exists and is not a socket",
+                    "plugin socket {} changed during startup",
                     path.display()
                 ));
             }
-            match UnixStream::connect(path) {
-                Ok(_) => {
-                    return Err(format!(
-                        "plugin socket {} is already accepting connections",
-                        path.display()
-                    ));
-                }
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                    fs::remove_file(path).map_err(|error| {
-                        format!("remove stale plugin socket {}: {error}", path.display())
-                    })?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => {
-                    return Err(format!("check plugin socket {}: {error}", path.display()));
-                }
-            }
+            fs::remove_file(path)
+                .map_err(|error| format!("remove stale plugin socket {}: {error}", path.display()))
         }
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Ok(())
+        | Err(
+            rustix::io::Errno::AGAIN | rustix::io::Errno::INPROGRESS | rustix::io::Errno::ALREADY,
+        ) => Err(format!(
+            "plugin socket {} is already listening",
+            path.display()
+        )),
+        Err(error) => Err(format!("check plugin socket {}: {error}", path.display())),
+    }
+}
+
+fn prepare_socket(path: &Path) -> Result<BoundSocket, String> {
+    let lock = lock_socket_path(path)?;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => check_stale_socket(path, &metadata)?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("inspect plugin socket {}: {error}", path.display())),
     }
@@ -448,15 +594,19 @@ fn prepare_socket(path: &Path) -> Result<UnixListener, String> {
         .map_err(|error| format!("bind plugin socket {}: {error}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o660))
         .map_err(|error| format!("chmod plugin socket {}: {error}", path.display()))?;
-    Ok(listener)
+    Ok(BoundSocket {
+        listener,
+        _lock: lock,
+    })
 }
 
 pub fn start_server(path: &Path) -> Result<(), String> {
-    let listener = prepare_socket(path)?;
+    let bound = prepare_socket(path)?;
     let path = path.to_path_buf();
     let _server_thread = std::thread::Builder::new()
         .name("rsle-plugin-socket".to_string())
         .spawn(move || {
+            let BoundSocket { listener, _lock } = bound;
             for connection in listener.incoming() {
                 match connection {
                     Ok(stream) => {
@@ -466,6 +616,7 @@ pub fn start_server(path: &Path) -> Result<(), String> {
                     }
                     Err(error) => {
                         eprintln!("plugin socket {} accept failed: {error}", path.display());
+                        std::thread::sleep(Duration::from_millis(100));
                     }
                 }
             }
@@ -480,7 +631,7 @@ mod tests {
 
     fn snapshot() -> PluginSnapshot {
         PluginSnapshot {
-            version: 1,
+            version: PROTOCOL_VERSION,
             plugin: "searxrs2".to_string(),
             ttl_seconds: 30,
             metrics: vec![PluginMetric {
@@ -493,6 +644,98 @@ mod tests {
                 }],
             }],
         }
+    }
+
+    #[test]
+    fn metric_namespace_is_injective_and_reserved() {
+        let mut names = HashSet::new();
+        for (plugin, metric) in [
+            ("a_b", "c"),
+            ("a", "b_c"),
+            ("a_", "_b"),
+            ("a", "__b"),
+            ("plugin", "snapshot_valid"),
+            ("metrics", "requests_total"),
+        ] {
+            let name = family_name(plugin, metric);
+            assert!(name.starts_with("plugin_metric_"));
+            assert!(names.insert(name));
+        }
+    }
+
+    #[test]
+    fn expiry_releases_payload_and_allows_new_publishers_without_evicting_active_ones() {
+        let mut store = SnapshotStore::default();
+        let start = Instant::now();
+        let ttl = Duration::from_secs(30);
+        let empty = Arc::<[MetricFamily]>::from([]);
+        for i in 0..MAX_PLUGINS {
+            store
+                .insert(format!("plugin{i}"), ttl, empty.clone(), start)
+                .expect("admit");
+        }
+        assert!(
+            store
+                .insert("extra".to_owned(), ttl, empty.clone(), start)
+                .is_err()
+        );
+        let expiry = start + ttl;
+        store.expire(expiry);
+        assert!(
+            store
+                .entries
+                .values()
+                .all(|entry| entry.families.is_none() && !entry.is_valid(expiry))
+        );
+        assert_eq!(store.entries.len(), MAX_PLUGINS);
+        store
+            .insert("extra".to_owned(), ttl, empty, expiry)
+            .expect("reclaim expired entry");
+        assert_eq!(store.entries.len(), MAX_PLUGINS);
+        assert!(store.entries["extra"].is_valid(expiry));
+        store.expire(expiry + ttl + EXPIRED_HEALTH_RETENTION);
+        assert!(store.entries.is_empty());
+    }
+
+    #[test]
+    fn full_unix_listener_backlog_does_not_block_or_remove_the_socket() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("plugins.sock");
+        let listener = socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("listener");
+        let address = SocketAddrUnix::new(&path).expect("address");
+        rustix::net::bind(&listener, &address).expect("bind");
+        rustix::net::listen(&listener, 0).expect("zero backlog");
+        let peer = UnixStream::connect(&path).expect("fill backlog");
+        assert!(prepare_socket(&path).is_err());
+        assert!(
+            fs::symlink_metadata(&path)
+                .expect("retained socket")
+                .file_type()
+                .is_socket()
+        );
+        drop(peer);
+        drop(listener);
+        let _replacement = prepare_socket(&path).expect("stale socket");
+    }
+
+    #[test]
+    fn rejects_writable_directory_and_symlink_lock() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("plugins.sock");
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).expect("permissions");
+        assert!(prepare_socket(&path).is_err());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("permissions");
+        let victim = dir.path().join("victim");
+        fs::write(&victim, "keep").expect("fixture");
+        std::os::unix::fs::symlink(&victim, dir.path().join("plugins.sock.lock")).expect("link");
+        assert!(prepare_socket(&path).is_err());
+        assert_eq!(fs::read_to_string(victim).expect("victim"), "keep");
     }
 
     #[test]
@@ -568,7 +811,7 @@ mod tests {
         validate_snapshot(&snapshot).unwrap();
         let family =
             metric_family(&snapshot.plugin, &snapshot.metrics[0]).expect("nonempty metric");
-        assert_eq!(family.name(), "searxrs2_requests_total");
+        assert_eq!(family.name(), "plugin_metric_8_searxrs2_requests_total");
         assert_eq!(family.get_metric()[0].get_counter().get_value(), 42.0);
     }
 
@@ -582,8 +825,8 @@ mod tests {
         let text = prometheus::TextEncoder::new()
             .encode_to_string(&[family])
             .expect("encode untyped metric");
-        assert!(text.contains("# TYPE searxrs2_requests_total untyped\n"));
-        assert!(text.contains("searxrs2_requests_total{engine=\"brave\"} -7.25\n"));
+        assert!(text.contains("# TYPE plugin_metric_8_searxrs2_requests_total untyped\n"));
+        assert!(text.contains("plugin_metric_8_searxrs2_requests_total{engine=\"brave\"} -7.25\n"));
     }
 
     #[test]

@@ -35,6 +35,33 @@
       ]
     },
     {
+      "name": "background_collector_refresh_in_progress",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Whether a background collector refresh is in progress.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
+      "name": "background_collector_refresh_success",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Whether the most recently completed background collector refresh succeeded.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
+      "name": "background_collector_refresh_timestamp_seconds",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recently completed background collector refresh.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
       "name": "cgroup_units",
       "group": "cgroup",
       "type": "Gauge",
@@ -817,13 +844,6 @@
       ]
     },
     {
-      "name": "probe_refresh_in_progress",
-      "group": "probe",
-      "type": "Gauge",
-      "description": "Whether the background probe worker is currently refreshing targets",
-      "labels": []
-    },
-    {
       "name": "tailscale_backend_state_info",
       "group": "tailscale",
       "type": "GaugeVec",
@@ -1016,13 +1036,6 @@
       "group": "tailscale",
       "type": "Gauge",
       "description": "Unix timestamp of the last completed Tailscale refresh",
-      "labels": []
-    },
-    {
-      "name": "tailscale_refresh_in_progress",
-      "group": "tailscale",
-      "type": "Gauge",
-      "description": "Whether a background Tailscale refresh is currently running",
       "labels": []
     },
     {
@@ -3376,7 +3389,10 @@
         "metrics_requests_total",
         "metrics_requests_denied_total",
         "node_scrape_collector_duration_seconds",
-        "node_scrape_collector_success"
+        "node_scrape_collector_success",
+        "background_collector_refresh_in_progress",
+        "background_collector_refresh_success",
+        "background_collector_refresh_timestamp_seconds"
       ]
     },
     {
@@ -3516,8 +3532,7 @@
         "probe_traceroute_hops",
         "probe_traceroute_hop_rtt_seconds",
         "probe_traceroute_hop_info",
-        "probe_last_refresh_timestamp_seconds",
-        "probe_refresh_in_progress"
+        "probe_last_refresh_timestamp_seconds"
       ]
     },
     {
@@ -3542,8 +3557,7 @@
         "tailscale_peer_external_traceroute_hops",
         "tailscale_peer_external_traceroute_hop_rtt_seconds",
         "tailscale_peer_external_traceroute_hop_info",
-        "tailscale_last_refresh_timestamp_seconds",
-        "tailscale_refresh_in_progress"
+        "tailscale_last_refresh_timestamp_seconds"
       ]
     },
     {

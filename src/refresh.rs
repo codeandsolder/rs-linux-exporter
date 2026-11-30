@@ -1,8 +1,10 @@
 use crate::collection::CollectionReport;
+use crate::metric_support::RegisterMetricResultExt;
 use crate::runtime::debug_enabled;
+use prometheus::GaugeVec;
 use std::io;
 use std::panic::{UnwindSafe, catch_unwind};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,14 +71,15 @@ impl<T> RefreshState<T> {
             .last_completion
             .is_none_or(|last| now.saturating_duration_since(last) >= interval);
         let should_start = due && !self.refreshing;
-        if should_start {
-            self.refreshing = true;
-        }
         RefreshPoll {
             completed: self.pending.take(),
             refreshing: self.refreshing,
             should_start,
         }
+    }
+
+    const fn reserve(&mut self) {
+        self.refreshing = true;
     }
 
     fn finish_at(&mut self, result: Result<T, String>, unix_seconds: f64, now: Instant) {
@@ -106,9 +109,7 @@ where
         // A failed worker must release the in-flight reservation, even when
         // a dependency panics instead of returning an error.
         let result = catch_unwind(task).unwrap_or_else(|_| Err(format!("{name} refresh panicked")));
-        let unix_seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |duration| duration.as_secs_f64());
+        let unix_seconds = unix_seconds_now();
         state
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -116,16 +117,64 @@ where
     })
 }
 
-/// Poll one background refresh from the serialized scrape path. Only prepare
-/// owned worker inputs when a refresh is due, and apply each result once.
-/// A failed refresh leaves the previous published metric series untouched.
+fn unix_seconds_now() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0.0, |duration| duration.as_secs_f64())
+}
+
+struct RefreshMetrics {
+    in_progress: GaugeVec,
+    success: GaugeVec,
+    timestamp_seconds: GaugeVec,
+}
+
+impl RefreshMetrics {
+    fn new() -> Self {
+        Self {
+            in_progress: prometheus::register_gauge_vec!(
+                "background_collector_refresh_in_progress",
+                "Whether a background collector refresh is in progress.",
+                &["collector"]
+            )
+            .or_exit("background_collector_refresh_in_progress"),
+            success: prometheus::register_gauge_vec!(
+                "background_collector_refresh_success",
+                "Whether the most recently completed background collector refresh succeeded.",
+                &["collector"]
+            )
+            .or_exit("background_collector_refresh_success"),
+            timestamp_seconds: prometheus::register_gauge_vec!(
+                "background_collector_refresh_timestamp_seconds",
+                "Unix timestamp of the most recently completed background collector refresh.",
+                &["collector"]
+            )
+            .or_exit("background_collector_refresh_timestamp_seconds"),
+        }
+    }
+
+    fn complete(&self, name: &str, report: CollectionReport, timestamp: f64) {
+        self.success
+            .with_label_values(&[name])
+            .set(f64::from(report.is_success()));
+        self.timestamp_seconds
+            .with_label_values(&[name])
+            .set(timestamp);
+    }
+}
+
+static METRICS: OnceLock<RefreshMetrics> = OnceLock::new();
+
+/// Poll one background refresh from the serialized scrape path. Apply pending
+/// results before preparing the next worker, so stateful consumers can capture
+/// the newly committed cursor. Failed refreshes leave published data intact.
 pub fn poll_background<T, F>(
     state: &'static Mutex<RefreshState<T>>,
     interval: Duration,
     name: &'static str,
     prepare: impl FnOnce() -> F,
     apply: impl FnOnce(T, f64) -> CollectionReport,
-) -> (CollectionReport, bool)
+) -> CollectionReport
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, String> + Send + UnwindSafe + 'static,
@@ -138,23 +187,8 @@ where
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .begin_scrape_at(interval, Instant::now());
+    let metrics = METRICS.get_or_init(RefreshMetrics::new);
     let mut report = CollectionReport::success();
-    if should_start {
-        match spawn_refresh(state, name, prepare()) {
-            Ok(_worker) => {}
-            Err(error) => {
-                // Spawn failure is reported by this scrape, not queued for a
-                // second report. Back off for the normal refresh interval.
-                state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .mark_finished_at(Instant::now());
-                refreshing = false;
-                eprintln!("{name}: failed to start refresh worker: {error}");
-                report.record_error();
-            }
-        }
-    }
     if let Some(completed) = completed {
         match completed.result {
             Ok(snapshot) => report.merge(apply(snapshot, completed.unix_seconds)),
@@ -165,8 +199,35 @@ where
                 report.record_error();
             }
         }
+        metrics.complete(name, report, completed.unix_seconds);
     }
-    (report, refreshing)
+    if should_start {
+        // The serialized scrape path is the only caller that reserves work.
+        // Prepare first; a failed preparation cannot strand a reservation.
+        let task = prepare();
+        state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .reserve();
+        match spawn_refresh(state, name, task) {
+            Ok(_worker) => refreshing = true,
+            Err(error) => {
+                state
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .mark_finished_at(Instant::now());
+                refreshing = false;
+                eprintln!("{name}: failed to start refresh worker: {error}");
+                report.record_error();
+                metrics.complete(name, CollectionReport::error(), unix_seconds_now());
+            }
+        }
+    }
+    metrics
+        .in_progress
+        .with_label_values(&[name])
+        .set(f64::from(refreshing));
+    report
 }
 
 /// Dynamically distribute work over a bounded number of scoped threads.
@@ -250,8 +311,9 @@ mod tests {
 
         let first = state.begin_scrape_at(interval, start);
         assert!(first.should_start);
-        assert!(first.refreshing);
+        assert!(!first.refreshing);
         assert!(first.completed.is_none());
+        state.reserve();
 
         let running = state.begin_scrape_at(interval, start + Duration::from_secs(1));
         assert!(!running.should_start);
@@ -271,7 +333,7 @@ mod tests {
 
         let due = state.begin_scrape_at(interval, start + Duration::from_secs(32));
         assert!(due.should_start);
-        assert!(due.refreshing);
+        assert!(!due.refreshing);
         assert!(due.completed.is_none());
     }
 
@@ -281,6 +343,7 @@ mod tests {
         let start = Instant::now();
         let interval = Duration::from_secs(30);
         assert!(state.begin_scrape_at(interval, start).should_start);
+        state.reserve();
         state.mark_finished_at(start);
         let retry = state.begin_scrape_at(interval, start + Duration::from_secs(1));
         assert!(!retry.refreshing);
@@ -301,6 +364,7 @@ mod tests {
             .expect("state")
             .begin_scrape_at(interval, Instant::now());
         assert!(first.should_start);
+        STATE.lock().expect("state").reserve();
         let handle = spawn_refresh(&STATE, "test refresh", || panic!("test worker failure"))
             .expect("spawn worker");
         handle.join().expect("panic converted to failure");
@@ -317,6 +381,33 @@ mod tests {
                 .expect_err("panic is a failure")
                 .contains("panicked")
         );
+    }
+
+    #[test]
+    fn pending_result_is_applied_before_preparing_the_next_refresh() {
+        use std::cell::Cell;
+        static STATE: Mutex<RefreshState<u32>> = Mutex::new(RefreshState::new());
+        STATE
+            .lock()
+            .expect("state")
+            .finish_at(Ok(7), 123.0, Instant::now());
+        let applied = Cell::new(0);
+        let report = poll_background(
+            &STATE,
+            Duration::ZERO,
+            "refresh_order_test",
+            || {
+                assert_eq!(applied.get(), 7);
+                || Ok(8)
+            },
+            |value, timestamp| {
+                assert_eq!(timestamp, 123.0);
+                applied.set(value);
+                CollectionReport::success()
+            },
+        );
+        assert!(report.is_success());
+        assert_eq!(applied.get(), 7);
     }
 
     #[test]
