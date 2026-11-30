@@ -569,6 +569,68 @@ mod tests {
     }
 
     #[test]
+    fn every_literal_prometheus_registration_has_the_correct_schema_labels() -> io::Result<()> {
+        let root = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let schema = generate(&root.join("METRICS.md"), false)?;
+        let registration = regex::Regex::new(
+            r#"prometheus::register_\w+!\(\s*"([^"]+)",\s*"[^"]*"\s*(?:,\s*&\[([^]]*)\])?"#,
+        )
+        .map_err(io::Error::other)?;
+        let label = regex::Regex::new(r#""([^"]+)""#).map_err(io::Error::other)?;
+        let by_name: HashMap<_, _> = schema
+            .metrics
+            .iter()
+            .map(|metric| (metric.name.as_str(), metric))
+            .collect();
+        assert_eq!(
+            by_name.len(),
+            schema.metrics.len(),
+            "duplicate documented metric"
+        );
+        for metric in &schema.metrics {
+            for label in metric.label_values.keys() {
+                assert!(
+                    metric.labels.contains(label),
+                    "{}: unknown label {label}",
+                    metric.name
+                );
+            }
+        }
+        let mut registrations = 0;
+        let mut directories = vec![root.join("src")];
+        while let Some(directory) = directories.pop() {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    directories.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let source = fs::read_to_string(&path)?;
+                    for captures in registration.captures_iter(&source) {
+                        registrations += 1;
+                        let name = &captures[1];
+                        let metric = by_name.get(name).unwrap_or_else(|| {
+                            panic!("{}: {name} is absent from METRICS.md", path.display())
+                        });
+                        let mut expected = captures.get(2).map_or_else(Vec::new, |labels| {
+                            label
+                                .captures_iter(labels.as_str())
+                                .map(|value| value[1].to_owned())
+                                .collect::<Vec<_>>()
+                        });
+                        let mut actual = metric.labels.clone();
+                        expected.sort_unstable();
+                        actual.sort_unstable();
+                        assert_eq!(actual, expected, "{}: {name} labels", path.display());
+                    }
+                }
+            }
+        }
+        assert!(registrations > 0, "registration scan matched no metrics");
+        Ok(())
+    }
+
+    #[test]
     fn complete_repository_schema() -> io::Result<()> {
         let schema = generate(
             Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../METRICS.md")),
