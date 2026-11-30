@@ -3,13 +3,14 @@ use crate::config::AppConfig;
 use crate::metric_support::{
     RegisterMetricResultExt, monotonic_delta, prometheus_i64, prometheus_u64,
 };
+use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, Gauge, GaugeVec};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const ARCSTATS_PATH: &str = "/proc/spl/kstat/zfs/arcstats";
 
@@ -328,24 +329,13 @@ impl ZpoolMetrics {
 }
 
 static ZPOOL_METRICS: OnceLock<ZpoolMetrics> = OnceLock::new();
-static ZPOOL_LAST_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
+static ZPOOL_REFRESH: Mutex<RefreshState<PoolSnapshot>> = Mutex::new(RefreshState::new());
 
 fn zpool_metrics() -> &'static ZpoolMetrics {
     ZPOOL_METRICS.get_or_init(ZpoolMetrics::new)
 }
 
-fn zpool_due() -> bool {
-    let Ok(mut last) = ZPOOL_LAST_REFRESH.lock() else {
-        return true;
-    };
-    if last.is_some_and(|instant| instant.elapsed() < Duration::from_secs(30)) {
-        return false;
-    }
-    *last = Some(Instant::now());
-    true
-}
-
-fn run_zpool(args: &[&str], description: &str) -> Result<String, String> {
+fn run_zpool(args: &[&str], description: &str) -> Result<String, crate::subprocess::CommandError> {
     let mut command = Command::new("zpool");
     let _command = command.args(args);
     crate::subprocess::run_bounded(
@@ -354,109 +344,124 @@ fn run_zpool(args: &[&str], description: &str) -> Result<String, String> {
         2 * 1024 * 1024,
         description,
     )
-    .map_err(|error| error.to_string())
 }
 
-fn parse_pool_list(metrics: &ZpoolMetrics, output: &str) -> Result<(), String> {
+#[derive(Debug)]
+struct PoolListRow {
+    pool: String,
+    sizes: [Option<u64>; 3],
+    fragmentation: Option<u64>,
+    capacity: Option<u64>,
+    health: String,
+}
+
+#[derive(Debug)]
+struct PoolIoRow {
+    pool: String,
+    iops: [Option<u64>; 2],
+    bandwidth: [Option<u64>; 2],
+}
+
+#[derive(Debug)]
+struct PoolStatusRow {
+    pool: String,
+    // A GUID is stable across device renames and unambiguous in nested vdevs.
+    vdev: Option<u64>,
+    errors: [Option<u64>; 3],
+}
+
+struct PoolSnapshot {
+    list: Vec<PoolListRow>,
+    iostat: Result<Vec<PoolIoRow>, String>,
+    status: Result<Vec<PoolStatusRow>, String>,
+}
+
+fn parse_number(value: &str) -> Result<Option<u64>, String> {
+    if value == "-" {
+        Ok(None)
+    } else {
+        value
+            .parse::<u64>()
+            .map(Some)
+            .map_err(|error| format!("invalid exact zpool numeric value {value:?}: {error}"))
+    }
+}
+
+fn parse_percent(value: &str) -> Result<Option<u64>, String> {
+    let parsed = parse_number(value)?;
+    if parsed.is_some_and(|number| number > 100) {
+        return Err(format!("invalid zpool percentage {value:?}"));
+    }
+    Ok(parsed)
+}
+
+fn parse_tab_rows<T>(
+    output: &str,
+    parse: impl Fn([&str; 7]) -> Result<T, String>,
+) -> Result<Vec<T>, String> {
+    let mut rows = Vec::new();
+    let mut pools = HashSet::new();
     for line in output.lines().filter(|line| !line.trim().is_empty()) {
-        let fields = line.split('\t').collect::<Vec<_>>();
-        if fields.len() != 7 {
-            return Err(format!("unexpected zpool list row: {line:?}"));
+        let fields: [&str; 7] = line
+            .split('\t')
+            .collect::<Vec<_>>()
+            .try_into()
+            .map_err(|_| format!("unexpected zpool table row: {line:?}"))?;
+        if fields[0].is_empty() || !pools.insert(fields[0]) {
+            return Err(format!("empty or duplicate zpool identity {:?}", fields[0]));
         }
-        let pool = fields[0];
-        let size = fields[1]
-            .parse::<u64>()
-            .map_err(|error| format!("invalid pool size: {error}"))?;
-        let alloc = fields[2]
-            .parse::<u64>()
-            .map_err(|error| format!("invalid allocated size: {error}"))?;
-        let free = fields[3]
-            .parse::<u64>()
-            .map_err(|error| format!("invalid free size: {error}"))?;
-        let fragmentation = fields[4]
-            .parse::<f64>()
-            .map_err(|error| format!("invalid fragmentation: {error}"))?;
-        let capacity = fields[5]
-            .parse::<f64>()
-            .map_err(|error| format!("invalid capacity: {error}"))?;
-        let health = fields[6];
-        metrics.info.with_label_values(&[pool, health]).set(1.0);
-        for (kind, value) in [("total", size), ("allocated", alloc), ("free", free)] {
-            metrics
-                .size_bytes
-                .with_label_values(&[pool, kind])
-                .set(prometheus_u64(value));
-        }
-        metrics
-            .fragmentation_ratio
-            .with_label_values(&[pool])
-            .set(fragmentation / 100.0);
-        metrics
-            .capacity_ratio
-            .with_label_values(&[pool])
-            .set(capacity / 100.0);
+        rows.push(parse(fields)?);
     }
-    Ok(())
+    Ok(rows)
 }
 
-fn parse_pool_iostat(metrics: &ZpoolMetrics, output: &str) -> Result<(), String> {
-    for line in output.lines().filter(|line| !line.trim().is_empty()) {
-        let fields = line.split('\t').collect::<Vec<_>>();
-        if fields.len() < 7 {
-            return Err(format!("unexpected zpool iostat row: {line:?}"));
-        }
-        let pool = fields[0];
-        let read_iops = fields[3]
-            .parse::<f64>()
-            .map_err(|error| format!("invalid read iops: {error}"))?;
-        let write_iops = fields[4]
-            .parse::<f64>()
-            .map_err(|error| format!("invalid write iops: {error}"))?;
-        let read_bw = fields[5]
-            .parse::<f64>()
-            .map_err(|error| format!("invalid read bandwidth: {error}"))?;
-        let write_bw = fields[6]
-            .parse::<f64>()
-            .map_err(|error| format!("invalid write bandwidth: {error}"))?;
-        metrics
-            .iops
-            .with_label_values(&[pool, "read"])
-            .set(read_iops);
-        metrics
-            .iops
-            .with_label_values(&[pool, "write"])
-            .set(write_iops);
-        metrics
-            .bandwidth_bytes_per_second
-            .with_label_values(&[pool, "read"])
-            .set(read_bw);
-        metrics
-            .bandwidth_bytes_per_second
-            .with_label_values(&[pool, "write"])
-            .set(write_bw);
-    }
-    Ok(())
+fn parse_pool_list(output: &str) -> Result<Vec<PoolListRow>, String> {
+    parse_tab_rows(
+        output,
+        |[pool, size, alloc, free, fragmentation, capacity, health]| {
+            Ok(PoolListRow {
+                pool: pool.to_owned(),
+                sizes: [
+                    parse_number(size)?,
+                    parse_number(alloc)?,
+                    parse_number(free)?,
+                ],
+                fragmentation: parse_percent(fragmentation)?,
+                capacity: parse_percent(capacity)?,
+                health: health.to_owned(),
+            })
+        },
+    )
 }
 
-fn parse_status_row(line: &str) -> Option<(&str, &str, f64, f64, f64)> {
-    let fields = line.split_whitespace().collect::<Vec<_>>();
-    if fields.len() < 5 {
-        return None;
-    }
-    let len = fields.len();
-    let read = fields[len - 3].parse::<f64>().ok()?;
-    let write = fields[len - 2].parse::<f64>().ok()?;
-    let cksum = fields[len - 1].parse::<f64>().ok()?;
-    Some((fields[0], fields[1], read, write, cksum))
+fn parse_pool_iostat(output: &str) -> Result<Vec<PoolIoRow>, String> {
+    parse_tab_rows(
+        output,
+        |[pool, _, _, read_iops, write_iops, read_bw, write_bw]| {
+            Ok(PoolIoRow {
+                pool: pool.to_owned(),
+                iops: [parse_number(read_iops)?, parse_number(write_iops)?],
+                bandwidth: [parse_number(read_bw)?, parse_number(write_bw)?],
+            })
+        },
+    )
 }
 
-fn parse_pool_status(metrics: &ZpoolMetrics, output: &str) {
-    let mut pool = None::<String>;
+fn parse_pool_status(output: &str) -> Result<Vec<PoolStatusRow>, String> {
+    let mut pool = None;
     let mut in_config = false;
+    let mut seen = HashSet::new();
+    let mut rows = Vec::new();
+    let mut roots = HashSet::new();
+    let mut pools = HashSet::new();
     for line in output.lines() {
         let trimmed = line.trim();
         if let Some(name) = trimmed.strip_prefix("pool:") {
-            pool = Some(name.trim().to_string());
+            let name = name.trim();
+            if name.is_empty() || !pools.insert(name) {
+                return Err(format!("empty or duplicate zpool status pool {name:?}"));
+            }
+            pool = Some(name);
             in_config = false;
             continue;
         }
@@ -464,43 +469,67 @@ fn parse_pool_status(metrics: &ZpoolMetrics, output: &str) {
             in_config = true;
             continue;
         }
-        if !in_config || trimmed.is_empty() || trimmed.starts_with("NAME ") {
+        if !in_config || trimmed.is_empty() {
             continue;
         }
         if trimmed.starts_with("errors:") || trimmed.starts_with("scan:") {
             in_config = false;
             continue;
         }
-        let Some((name, _state, read, write, cksum)) = parse_status_row(line) else {
+        let mut fields = trimmed.split_whitespace();
+        let Some(name) = fields.next() else { continue };
+        if name == "NAME" {
             continue;
-        };
-        let Some(pool_name) = pool.as_deref() else {
-            continue;
-        };
-        let target = if name == pool_name {
-            &metrics.errors
-        } else {
-            &metrics.vdev_errors
-        };
-        if name == pool_name {
-            for (kind, value) in [("read", read), ("write", write), ("checksum", cksum)] {
-                target.with_label_values(&[pool_name, kind]).set(value);
-            }
-        } else {
-            for (kind, value) in [("read", read), ("write", write), ("checksum", cksum)] {
-                metrics
-                    .vdev_errors
-                    .with_label_values(&[pool_name, name, kind])
-                    .set(value);
-            }
         }
+        let Some(state) = fields.next() else {
+            // Vdev allocation-class headings are not devices.
+            if matches!(name, "logs" | "cache" | "spares" | "special" | "dedup") {
+                continue;
+            }
+            return Err(format!("unexpected zpool status row: {line:?}"));
+        };
+        let Some(pool_name) = pool else {
+            return Err("zpool config without pool identity".to_owned());
+        };
+        // Available/in-use spare entries have no read/write/checksum columns.
+        if matches!(state, "AVAIL" | "INUSE") {
+            continue;
+        }
+        let vdev = if name == pool_name {
+            let _inserted = roots.insert(pool_name);
+            None
+        } else {
+            Some(
+                name.parse::<u64>()
+                    .map_err(|error| format!("invalid zpool vdev GUID {name:?}: {error}"))?,
+            )
+        };
+        if !seen.insert((pool_name, vdev)) {
+            return Err(format!(
+                "duplicate zpool status identity {pool_name}/{name}"
+            ));
+        }
+        let errors = [fields.next(), fields.next(), fields.next()].map(|field| {
+            field
+                .ok_or_else(|| format!("missing zpool error counter: {line:?}"))
+                .and_then(parse_number)
+        });
+        let [read, write, checksum] = errors;
+        rows.push(PoolStatusRow {
+            pool: pool_name.to_owned(),
+            vdev,
+            errors: [read?, write?, checksum?],
+        });
     }
+    if roots != pools
+        || (pools.is_empty() && !output.trim().is_empty() && output.trim() != "no pools available")
+    {
+        return Err("zpool status did not contain complete pool configuration roots".to_owned());
+    }
+    Ok(rows)
 }
 
-fn update_pool_metrics() -> CollectionReport {
-    if !zpool_due() {
-        return CollectionReport::success();
-    }
+fn collect_pools() -> Result<PoolSnapshot, String> {
     let list = match run_zpool(
         &[
             "list",
@@ -510,54 +539,130 @@ fn update_pool_metrics() -> CollectionReport {
         ],
         "zpool list",
     ) {
-        Ok(output) => output,
-        Err(error) if error.contains("No such file") || error.contains("not found") => {
-            return CollectionReport::success();
-        }
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("zfs: {error}");
-            }
-            return CollectionReport::error();
-        }
+        Ok(output) => parse_pool_list(&output)?,
+        Err(error) if error.spawn_not_found() => Vec::new(),
+        Err(error) => return Err(error.to_string()),
     };
-    let iostat = run_zpool(&["iostat", "-Hp"], "zpool iostat");
-    let status = run_zpool(&["status", "-p"], "zpool status");
+    let (iostat, status) = if list.is_empty() {
+        (Ok(Vec::new()), Ok(Vec::new()))
+    } else {
+        (
+            run_zpool(&["iostat", "-Hp"], "zpool iostat")
+                .map_err(|error| error.to_string())
+                .and_then(|output| parse_pool_iostat(&output)),
+            run_zpool(&["status", "-pg"], "zpool status")
+                .map_err(|error| error.to_string())
+                .and_then(|output| parse_pool_status(&output)),
+        )
+    };
+    Ok(PoolSnapshot {
+        list,
+        iostat,
+        status,
+    })
+}
+
+fn publish_values<const N: usize>(
+    metric: &GaugeVec,
+    pool: &str,
+    kinds: [&str; N],
+    values: [Option<u64>; N],
+) {
+    for (kind, value) in kinds.into_iter().zip(values) {
+        if let Some(value) = value {
+            metric
+                .with_label_values(&[pool, kind])
+                .set(prometheus_u64(value));
+        }
+    }
+}
+
+fn apply_pools(snapshot: PoolSnapshot) -> CollectionReport {
     let metrics = zpool_metrics();
     metrics.reset();
     let mut report = CollectionReport::success();
-    if let Err(error) = parse_pool_list(metrics, &list) {
-        if debug_enabled() {
-            eprintln!("zfs: {error}");
+    for row in snapshot.list {
+        metrics
+            .info
+            .with_label_values(&[&row.pool, &row.health])
+            .set(1.0);
+        publish_values(
+            &metrics.size_bytes,
+            &row.pool,
+            ["total", "allocated", "free"],
+            row.sizes,
+        );
+        for (metric, value) in [
+            (&metrics.fragmentation_ratio, row.fragmentation),
+            (&metrics.capacity_ratio, row.capacity),
+        ] {
+            if let Some(value) = value {
+                metric
+                    .with_label_values(&[&row.pool])
+                    .set(prometheus_u64(value) / 100.0);
+            }
         }
-        report.merge(CollectionReport::error());
     }
-    match iostat {
-        Ok(output) => {
-            if let Err(error) = parse_pool_iostat(metrics, &output) {
-                if debug_enabled() {
-                    eprintln!("zfs: {error}");
+    match snapshot.iostat {
+        Ok(rows) => {
+            for row in rows {
+                publish_values(&metrics.iops, &row.pool, ["read", "write"], row.iops);
+                publish_values(
+                    &metrics.bandwidth_bytes_per_second,
+                    &row.pool,
+                    ["read", "write"],
+                    row.bandwidth,
+                );
+            }
+        }
+        Err(error) => {
+            if debug_enabled() {
+                eprintln!("zfs: {error}");
+            }
+            report.record_error();
+        }
+    }
+    match snapshot.status {
+        Ok(rows) => {
+            for row in rows {
+                if let Some(guid) = row.vdev {
+                    let guid = guid.to_string();
+                    for (kind, value) in ["read", "write", "checksum"].into_iter().zip(row.errors) {
+                        if let Some(value) = value {
+                            metrics
+                                .vdev_errors
+                                .with_label_values(&[&row.pool, &guid, kind])
+                                .set(prometheus_u64(value));
+                        }
+                    }
+                } else {
+                    publish_values(
+                        &metrics.errors,
+                        &row.pool,
+                        ["read", "write", "checksum"],
+                        row.errors,
+                    );
                 }
-                report.merge(CollectionReport::error());
             }
         }
         Err(error) => {
             if debug_enabled() {
                 eprintln!("zfs: {error}");
             }
-            report.merge(CollectionReport::error());
-        }
-    }
-    match status {
-        Ok(output) => parse_pool_status(metrics, &output),
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("zfs: {error}");
-            }
-            report.merge(CollectionReport::error());
+            report.record_error();
         }
     }
     report
+}
+
+fn update_pool_metrics() -> CollectionReport {
+    poll_background(
+        &ZPOOL_REFRESH,
+        Duration::from_secs(30),
+        "zfs_pool",
+        || collect_pools,
+        |snapshot, _| apply_pools(snapshot),
+    )
 }
 
 pub fn update_metrics(_config: &AppConfig) -> CollectionReport {
@@ -592,6 +697,41 @@ mod tests {
         let input = "21 1 0x01 4 100 1 2\nname type data\nhits 4 1\nhits 4 2\n";
         let error = parse_arcstats(input).expect_err("duplicate kstats must fail");
         assert!(error.contains("duplicate numeric kstat"), "{error}");
+    }
+
+    #[test]
+    fn parses_exact_pool_stats_and_missing_values_without_fabricating_zero() {
+        let list =
+            parse_pool_list("tank\t18446744073709551615\t1\t2\t-\t99\tONLINE\n").expect("pool");
+        assert_eq!(list[0].sizes, [Some(u64::MAX), Some(1), Some(2)]);
+        assert_eq!(list[0].fragmentation, None);
+        assert_eq!(list[0].capacity, Some(99));
+        assert!(parse_pool_list("tank\t1\t1\t0\t101\t1\tONLINE").is_err());
+        assert!(
+            parse_pool_list("tank\t1\t1\t0\t0\t1\tONLINE\ntank\t1\t1\t0\t0\t1\tONLINE").is_err()
+        );
+        let io = parse_pool_iostat("tank\t1\t2\t3\t4\t-\t6").expect("I/O");
+        assert_eq!(io[0].iops, [Some(3), Some(4)]);
+        assert_eq!(io[0].bandwidth, [None, Some(6)]);
+        assert!(parse_pool_iostat("tank\t1\t2\tNaN\t4\t5\t6").is_err());
+    }
+
+    #[test]
+    fn status_uses_guid_identity_and_distinguishes_unavailable_counters() {
+        let status = "  pool: tank\n state: DEGRADED\nconfig:\n\n NAME STATE READ WRITE CKSUM\n tank DEGRADED 0 1 2\n   11 DEGRADED 3 4 5\n     22 UNAVAIL - - - was /dev/disk/by-id/a\n     33 ONLINE 6 7 8\n logs\n   44 ONLINE 0 0 0\n spares\n   55 AVAIL\nerrors: No known data errors\n";
+        let rows = parse_pool_status(status).expect("status");
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].vdev, None);
+        assert_eq!(rows[1].vdev, Some(11));
+        assert_eq!(rows[2].errors, [None, None, None]);
+        assert_eq!(rows[3].errors, [Some(6), Some(7), Some(8)]);
+        assert!(parse_pool_status("pool: tank\nconfig:\n").is_err());
+        assert!(
+            parse_pool_status(
+                "pool: tank\nconfig:\ntank ONLINE 0 0 0\n11 ONLINE 0 0 0\n11 ONLINE 0 0 0"
+            )
+            .is_err()
+        );
     }
 
     #[test]
