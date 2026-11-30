@@ -32,9 +32,9 @@ ipmi-rs = { version = "0.6.0", default-features = false, features = ["unix-file"
 subtle = "2.6"
 wait-timeout = "0.2.1"
 futures-util = "0.3.31"
-zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1", "zbus-async-zruntime"] }
+zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1", "zbus-async-tokio"] }
 regex = "1"
-rtime-clock = "0.16.0"
+rtime-clock = { version = "0.16.0", default-features = false }
 etc-os-release = { version = "0.2.0", features = ["date"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "f495c58f21070a21c98192419775147f45e0c1cc" }
@@ -80,6 +80,7 @@ private_intra_doc_links = "warn"
 missing_crate_level_docs = "warn"
 
 [patch.crates-io]
+rtime-clock = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/rtime-clock" }
 prometheus = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/prometheus-text" }
 ipmi-rs = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ipmi-transports" }
 ipmi-rs-core = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ipmi-transports" }

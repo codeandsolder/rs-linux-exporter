@@ -35,6 +35,33 @@
       ]
     },
     {
+      "name": "background_collector_refresh_in_progress",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Whether a background collector refresh is in progress.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
+      "name": "background_collector_refresh_success",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Whether the most recently completed background collector refresh succeeded.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
+      "name": "background_collector_refresh_timestamp_seconds",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recently completed background collector refresh.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
       "name": "cgroup_units",
       "group": "cgroup",
       "type": "Gauge",
@@ -571,6 +598,206 @@
       ]
     },
     {
+      "name": "smart_device_info",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "SMART device identity.",
+      "labels": [
+        "device",
+        "device_type",
+        "model",
+        "serial",
+        "protocol"
+      ]
+    },
+    {
+      "name": "smart_status_passed",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Whether the device SMART health assessment passed.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_temperature_celsius",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Current SMART-reported device temperature.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_power_on_hours",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "SMART-reported power-on hours.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_power_cycles_total",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "SMART-reported power-cycle count.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_percentage_used",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe endurance percentage used.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_available_spare_ratio",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe available spare as a ratio from 0 to 1.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_unsafe_shutdowns_total",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe unsafe shutdown count.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_media_errors_total",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe media/data integrity error count.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_attribute_raw",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Raw ATA SMART attribute value.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_value",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Normalized ATA SMART attribute value.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_worst",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Worst normalized ATA SMART attribute value.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_threshold",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "ATA SMART attribute failure threshold.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_failed",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Whether an ATA SMART attribute is currently or previously failed.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "journal_events_total",
+      "group": "journal",
+      "type": "CounterVec",
+      "description": "Incremental journal events collected at warning priority or higher.",
+      "labels": [
+        "priority",
+        "transport"
+      ]
+    },
+    {
+      "name": "journal_critical_events_total",
+      "group": "journal",
+      "type": "CounterVec",
+      "description": "Classified critical operating-system events observed in the journal.",
+      "labels": [
+        "kind"
+      ]
+    },
+    {
+      "name": "journal_last_critical_event_timestamp_seconds",
+      "group": "journal",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recently observed classified critical event.",
+      "labels": [
+        "kind"
+      ]
+    },
+    {
+      "name": "journal_remote_syslog_events_total",
+      "group": "journal",
+      "type": "CounterVec",
+      "description": "Remote syslog events ingested by udp514-journal.",
+      "labels": [
+        "sender",
+        "priority"
+      ]
+    },
+    {
+      "name": "journal_remote_syslog_last_event_timestamp_seconds",
+      "group": "journal",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recent remote syslog event by sender.",
+      "labels": [
+        "sender"
+      ]
+    },
+    {
       "name": "ntp_tracking_info",
       "group": "ntp",
       "type": "GaugeVec",
@@ -817,13 +1044,6 @@
       ]
     },
     {
-      "name": "probe_refresh_in_progress",
-      "group": "probe",
-      "type": "Gauge",
-      "description": "Whether the background probe worker is currently refreshing targets",
-      "labels": []
-    },
-    {
       "name": "tailscale_backend_state_info",
       "group": "tailscale",
       "type": "GaugeVec",
@@ -1016,13 +1236,6 @@
       "group": "tailscale",
       "type": "Gauge",
       "description": "Unix timestamp of the last completed Tailscale refresh",
-      "labels": []
-    },
-    {
-      "name": "tailscale_refresh_in_progress",
-      "group": "tailscale",
-      "type": "Gauge",
-      "description": "Whether a background Tailscale refresh is currently running",
       "labels": []
     },
     {
@@ -1579,14 +1792,13 @@
       "type": "GaugeVec",
       "description": "System load averages",
       "labels": [
-        "interval",
-        "1",
-        "5",
-        "15"
+        "interval"
       ],
       "label_values": {
-        "value": [
-          "interval"
+        "interval": [
+          "1",
+          "5",
+          "15"
         ]
       }
     },
@@ -1596,14 +1808,13 @@
       "type": "GaugeVec",
       "description": "Runnable and total scheduling entities from /proc/loadavg",
       "labels": [
-        "kind",
-        "running",
-        "total",
-        "latest_pid"
+        "kind"
       ],
       "label_values": {
-        "value": [
-          "kind"
+        "kind": [
+          "running",
+          "total",
+          "latest_pid"
         ]
       }
     },
@@ -1612,11 +1823,22 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "CPU time spent in seconds",
-      "labels": [],
+      "labels": [
+        "cpu",
+        "mode"
+      ],
       "label_values": {
-        "value": [
-          "mode",
-          "cpu"
+        "mode": [
+          "user",
+          "nice",
+          "system",
+          "idle",
+          "iowait",
+          "irq",
+          "softirq",
+          "steal",
+          "guest",
+          "guest_nice"
         ]
       }
     },
@@ -1660,7 +1882,9 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "Raw values from /proc/meminfo (bytes unless otherwise noted)",
-      "labels": [],
+      "labels": [
+        "field"
+      ],
       "label_values": {
         "field": [
           "active",
@@ -1793,7 +2017,9 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "Raw values from /proc/vmstat",
-      "labels": [],
+      "labels": [
+        "field"
+      ],
       "label_values": {
         "field": [
           "nr_free_pages",
@@ -2195,7 +2421,29 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "Raw disk statistics from /proc/diskstats",
-      "labels": [],
+      "labels": [
+        "device",
+        "field"
+      ],
+      "fields": [
+        "reads",
+        "reads_merged",
+        "sectors_read",
+        "time_reading_ms",
+        "writes",
+        "writes_merged",
+        "sectors_written",
+        "time_writing_ms",
+        "in_progress",
+        "time_in_progress_ms",
+        "weighted_time_in_progress_ms",
+        "discards",
+        "discards_merged",
+        "sectors_discarded",
+        "time_discarding_ms",
+        "flushes",
+        "time_flushing_ms"
+      ],
       "fields_detected": [
         "reads",
         "reads_merged",
@@ -2221,7 +2469,28 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "Raw network device stats from /proc/net/dev",
-      "labels": [],
+      "labels": [
+        "interface",
+        "field"
+      ],
+      "fields": [
+        "recv_bytes",
+        "recv_packets",
+        "recv_errs",
+        "recv_drop",
+        "recv_fifo",
+        "recv_frame",
+        "recv_compressed",
+        "recv_multicast",
+        "sent_bytes",
+        "sent_packets",
+        "sent_errs",
+        "sent_drop",
+        "sent_fifo",
+        "sent_colls",
+        "sent_carrier",
+        "sent_compressed"
+      ],
       "fields_detected": [
         "recv_bytes",
         "recv_packets",
@@ -2283,7 +2552,88 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "SNMP counters from /proc/net/snmp",
-      "labels": [],
+      "labels": [
+        "field"
+      ],
+      "fields": [
+        "ip_forwarding",
+        "ip_default_ttl",
+        "ip_in_receives",
+        "ip_in_hdr_errors",
+        "ip_in_addr_errors",
+        "ip_forw_datagrams",
+        "ip_in_unknown_protos",
+        "ip_in_discards",
+        "ip_in_delivers",
+        "ip_out_requests",
+        "ip_out_discards",
+        "ip_out_no_routes",
+        "ip_reasm_timeout",
+        "ip_reasm_reqds",
+        "ip_reasm_oks",
+        "ip_reasm_fails",
+        "ip_frag_oks",
+        "ip_frag_fails",
+        "ip_frag_creates",
+        "icmp_in_msgs",
+        "icmp_in_errors",
+        "icmp_in_csum_errors",
+        "icmp_in_dest_unreachs",
+        "icmp_in_time_excds",
+        "icmp_in_parm_probs",
+        "icmp_in_src_quenchs",
+        "icmp_in_redirects",
+        "icmp_in_echos",
+        "icmp_in_echo_reps",
+        "icmp_in_timestamps",
+        "icmp_in_timestamp_reps",
+        "icmp_in_addr_masks",
+        "icmp_in_addr_mask_reps",
+        "icmp_out_msgs",
+        "icmp_out_errors",
+        "icmp_out_dest_unreachs",
+        "icmp_out_time_excds",
+        "icmp_out_parm_probs",
+        "icmp_out_src_quenchs",
+        "icmp_out_redirects",
+        "icmp_out_echos",
+        "icmp_out_echo_reps",
+        "icmp_out_timestamps",
+        "icmp_out_timestamp_reps",
+        "icmp_out_addr_masks",
+        "icmp_out_addr_mask_reps",
+        "tcp_rto_algorithm",
+        "tcp_rto_min",
+        "tcp_rto_max",
+        "tcp_max_conn",
+        "tcp_active_opens",
+        "tcp_passive_opens",
+        "tcp_attempt_fails",
+        "tcp_estab_resets",
+        "tcp_curr_estab",
+        "tcp_in_segs",
+        "tcp_out_segs",
+        "tcp_retrans_segs",
+        "tcp_in_errs",
+        "tcp_out_rsts",
+        "tcp_in_csum_errors",
+        "udp_in_datagrams",
+        "udp_no_ports",
+        "udp_in_errors",
+        "udp_out_datagrams",
+        "udp_rcvbuf_errors",
+        "udp_sndbuf_errors",
+        "udp_in_csum_errors",
+        "udp_ignored_multi",
+        "udp_lite_in_datagrams",
+        "udp_lite_no_ports",
+        "udp_lite_in_errors",
+        "udp_lite_out_datagrams",
+        "udp_lite_rcvbuf_errors",
+        "udp_lite_sndbuf_errors",
+        "udp_lite_in_csum_errors",
+        "udp_lite_ignored_multi"
+      ],
       "fields_detected": [
         "ip_forwarding",
         "ip_default_ttl",
@@ -2372,7 +2722,9 @@
       "group": "procfs",
       "type": "GaugeVec",
       "description": "Extended netstat counters from /proc/net/netstat",
-      "labels": [],
+      "labels": [
+        "field"
+      ],
       "fields_detected": [
         "tcp_ext_syncookies_sent",
         "tcp_ext_syncookies_recv",
@@ -2620,7 +2972,10 @@
       "group": "conntrack",
       "type": "GaugeVec",
       "description": "Per-CPU conntrack counters via netlink",
-      "labels": [],
+      "labels": [
+        "cpu",
+        "field"
+      ],
       "label_values": {
         "field": [
           "found",
@@ -2883,12 +3238,45 @@
       ]
     },
     {
+      "name": "hwmon_frequency_hertz",
+      "group": "hwmon",
+      "type": "GaugeVec",
+      "description": "Hardware monitor frequency sensor reading in Hertz",
+      "labels": [
+        "chip",
+        "sensor"
+      ]
+    },
+    {
+      "name": "hwmon_temperature_threshold_celsius",
+      "group": "hwmon",
+      "type": "GaugeVec",
+      "description": "Hardware monitor temperature threshold in Celsius",
+      "labels": [
+        "chip",
+        "sensor",
+        "threshold"
+      ]
+    },
+    {
+      "name": "hwmon_alarm",
+      "group": "hwmon",
+      "type": "GaugeVec",
+      "description": "Hardware monitor alarm state (1 = asserted)",
+      "labels": [
+        "chip",
+        "sensor",
+        "kind"
+      ]
+    },
+    {
       "name": "ipmi_sensor_reading",
       "group": "ipmi",
       "type": "GaugeVec",
-      "description": "IPMI sensor reading (unit label indicates base units)",
+      "description": "IPMI analog sensor reading in the unit indicated by its label",
       "labels": [
         "sensor",
+        "sensor_key",
         "type",
         "unit"
       ]
@@ -3156,6 +3544,24 @@
       ]
     },
     {
+      "name": "power_supply_cycle_count",
+      "group": "power_supply",
+      "type": "GaugeVec",
+      "description": "Battery charge/discharge cycle count when reported by the kernel",
+      "labels": [
+        "name"
+      ]
+    },
+    {
+      "name": "power_supply_charge_limit_percent",
+      "group": "power_supply",
+      "type": "GaugeVec",
+      "description": "Configured battery charge ceiling when exposed by power_supply sysfs",
+      "labels": [
+        "name"
+      ]
+    },
+    {
       "name": "pressure_cpu_waiting_seconds_total",
       "group": "pressure",
       "type": "Counter",
@@ -3256,11 +3662,93 @@
       ]
     },
     {
+      "name": "zfs_pool_info",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "ZFS pool identity and health state.",
+      "labels": [
+        "pool",
+        "health"
+      ]
+    },
+    {
+      "name": "zfs_pool_size_bytes",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "ZFS pool size values in bytes.",
+      "labels": [
+        "pool",
+        "kind"
+      ]
+    },
+    {
+      "name": "zfs_pool_fragmentation_ratio",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "ZFS pool fragmentation ratio from 0 to 1.",
+      "labels": [
+        "pool"
+      ]
+    },
+    {
+      "name": "zfs_pool_capacity_ratio",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "ZFS pool allocated capacity ratio from 0 to 1.",
+      "labels": [
+        "pool"
+      ]
+    },
+    {
+      "name": "zfs_pool_iops",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "ZFS pool average operations per second reported by zpool iostat.",
+      "labels": [
+        "pool",
+        "direction"
+      ]
+    },
+    {
+      "name": "zfs_pool_bandwidth_bytes_per_second",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "ZFS pool average bandwidth reported by zpool iostat.",
+      "labels": [
+        "pool",
+        "direction"
+      ]
+    },
+    {
+      "name": "zfs_pool_errors",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "Current ZFS pool read/write/checksum error counters.",
+      "labels": [
+        "pool",
+        "kind"
+      ]
+    },
+    {
+      "name": "zfs_vdev_errors",
+      "group": "zfs",
+      "type": "GaugeVec",
+      "description": "Current ZFS vdev read/write/checksum error counters.",
+      "labels": [
+        "pool",
+        "vdev",
+        "kind"
+      ]
+    },
+    {
       "name": "softnet",
       "group": "softnet",
       "type": "GaugeVec",
       "description": "Per-CPU counters from /proc/net/softnet_stat",
-      "labels": [],
+      "labels": [
+        "cpu",
+        "field"
+      ],
       "label_values": {
         "field": [
           "softnet_cpu_index",
@@ -3341,6 +3829,143 @@
       "type": "Gauge",
       "description": "Number of cooling devices",
       "labels": []
+    },
+    {
+      "name": "amdgpu_busy_ratio",
+      "group": "amdgpu",
+      "type": "GaugeVec",
+      "description": "AMDGPU-reported graphics-engine busy ratio from 0 to 1.",
+      "labels": [
+        "card"
+      ]
+    },
+    {
+      "name": "amdgpu_memory_bytes",
+      "group": "amdgpu",
+      "type": "GaugeVec",
+      "description": "AMDGPU memory allocation state in bytes.",
+      "labels": [
+        "card",
+        "kind"
+      ]
+    },
+    {
+      "name": "amdgpu_performance_level_info",
+      "group": "amdgpu",
+      "type": "GaugeVec",
+      "description": "Current AMDGPU forced performance level.",
+      "labels": [
+        "card",
+        "level"
+      ]
+    },
+    {
+      "name": "amdgpu_dpm_clock_hz",
+      "group": "amdgpu",
+      "type": "GaugeVec",
+      "description": "Current active AMDGPU DPM clock in hertz.",
+      "labels": [
+        "card",
+        "domain"
+      ]
+    },
+    {
+      "name": "laptop_lid_closed",
+      "group": "laptop",
+      "type": "GaugeVec",
+      "description": "Laptop lid state (1 = closed, 0 = open).",
+      "labels": [
+        "lid"
+      ]
+    },
+    {
+      "name": "laptop_external_display_connected",
+      "group": "laptop",
+      "type": "Gauge",
+      "description": "Whether at least one external DRM display connector is connected.",
+      "labels": []
+    },
+    {
+      "name": "laptop_charge_limit_enabled",
+      "group": "laptop",
+      "type": "GaugeVec",
+      "description": "Whether a battery charge-limit backend is enabled.",
+      "labels": [
+        "backend"
+      ]
+    },
+    {
+      "name": "host_boot_id_info",
+      "group": "lifecycle",
+      "type": "GaugeVec",
+      "description": "Current Linux boot ID.",
+      "labels": [
+        "boot_id"
+      ]
+    },
+    {
+      "name": "rs_linux_exporter_build_info",
+      "group": "lifecycle",
+      "type": "GaugeVec",
+      "description": "rs-linux-exporter build information.",
+      "labels": [
+        "version"
+      ]
+    },
+    {
+      "name": "host_package_database_timestamp_seconds",
+      "group": "lifecycle",
+      "type": "GaugeVec",
+      "description": "Modification timestamp of the host package database.",
+      "labels": [
+        "backend"
+      ]
+    },
+    {
+      "name": "wireless_link_quality",
+      "group": "wireless",
+      "type": "GaugeVec",
+      "description": "Kernel wireless link quality value from /proc/net/wireless.",
+      "labels": [
+        "interface"
+      ]
+    },
+    {
+      "name": "wireless_signal_dbm",
+      "group": "wireless",
+      "type": "GaugeVec",
+      "description": "Wireless signal level in dBm.",
+      "labels": [
+        "interface"
+      ]
+    },
+    {
+      "name": "wireless_noise_dbm",
+      "group": "wireless",
+      "type": "GaugeVec",
+      "description": "Wireless noise level in dBm when reported by the driver.",
+      "labels": [
+        "interface"
+      ]
+    },
+    {
+      "name": "wireless_discarded_packets",
+      "group": "wireless",
+      "type": "GaugeVec",
+      "description": "Kernel cumulative wireless discarded-packet counters.",
+      "labels": [
+        "interface",
+        "reason"
+      ]
+    },
+    {
+      "name": "wireless_missed_beacons",
+      "group": "wireless",
+      "type": "GaugeVec",
+      "description": "Kernel cumulative missed wireless beacon count.",
+      "labels": [
+        "interface"
+      ]
     }
   ],
   "groups": [
@@ -3354,7 +3979,10 @@
         "metrics_requests_total",
         "metrics_requests_denied_total",
         "node_scrape_collector_duration_seconds",
-        "node_scrape_collector_success"
+        "node_scrape_collector_success",
+        "background_collector_refresh_in_progress",
+        "background_collector_refresh_success",
+        "background_collector_refresh_timestamp_seconds"
       ]
     },
     {
@@ -3459,6 +4087,35 @@
       ]
     },
     {
+      "name": "smart",
+      "metrics": [
+        "smart_device_info",
+        "smart_status_passed",
+        "smart_temperature_celsius",
+        "smart_power_on_hours",
+        "smart_power_cycles_total",
+        "smart_percentage_used",
+        "smart_available_spare_ratio",
+        "smart_unsafe_shutdowns_total",
+        "smart_media_errors_total",
+        "smart_attribute_raw",
+        "smart_attribute_value",
+        "smart_attribute_worst",
+        "smart_attribute_threshold",
+        "smart_attribute_failed"
+      ]
+    },
+    {
+      "name": "journal",
+      "metrics": [
+        "journal_events_total",
+        "journal_critical_events_total",
+        "journal_last_critical_event_timestamp_seconds",
+        "journal_remote_syslog_events_total",
+        "journal_remote_syslog_last_event_timestamp_seconds"
+      ]
+    },
+    {
       "name": "ntp",
       "metrics": [
         "ntp_tracking_info",
@@ -3494,8 +4151,7 @@
         "probe_traceroute_hops",
         "probe_traceroute_hop_rtt_seconds",
         "probe_traceroute_hop_info",
-        "probe_last_refresh_timestamp_seconds",
-        "probe_refresh_in_progress"
+        "probe_last_refresh_timestamp_seconds"
       ]
     },
     {
@@ -3520,8 +4176,7 @@
         "tailscale_peer_external_traceroute_hops",
         "tailscale_peer_external_traceroute_hop_rtt_seconds",
         "tailscale_peer_external_traceroute_hop_info",
-        "tailscale_last_refresh_timestamp_seconds",
-        "tailscale_refresh_in_progress"
+        "tailscale_last_refresh_timestamp_seconds"
       ]
     },
     {
@@ -3675,7 +4330,10 @@
         "hwmon_fan_rpm",
         "hwmon_voltage_volts",
         "hwmon_power_watts",
-        "hwmon_current_amps"
+        "hwmon_current_amps",
+        "hwmon_frequency_hertz",
+        "hwmon_temperature_threshold_celsius",
+        "hwmon_alarm"
       ]
     },
     {
@@ -3733,7 +4391,9 @@
         "power_supply_power_watts",
         "power_supply_energy_wh",
         "power_supply_charge_ah",
-        "power_supply_temperature_celsius"
+        "power_supply_temperature_celsius",
+        "power_supply_cycle_count",
+        "power_supply_charge_limit_percent"
       ]
     },
     {
@@ -3760,7 +4420,15 @@
         "zfs_arc_size_bytes",
         "zfs_arc_memory_available_bytes",
         "zfs_arc_accesses_total",
-        "zfs_arc_hit_ratio"
+        "zfs_arc_hit_ratio",
+        "zfs_pool_info",
+        "zfs_pool_size_bytes",
+        "zfs_pool_fragmentation_ratio",
+        "zfs_pool_capacity_ratio",
+        "zfs_pool_iops",
+        "zfs_pool_bandwidth_bytes_per_second",
+        "zfs_pool_errors",
+        "zfs_vdev_errors"
       ]
     },
     {
@@ -3778,6 +4446,41 @@
         "thermal_cooling_device_max_state",
         "thermal_zone_count",
         "thermal_cooling_device_count"
+      ]
+    },
+    {
+      "name": "amdgpu",
+      "metrics": [
+        "amdgpu_busy_ratio",
+        "amdgpu_memory_bytes",
+        "amdgpu_performance_level_info",
+        "amdgpu_dpm_clock_hz"
+      ]
+    },
+    {
+      "name": "laptop",
+      "metrics": [
+        "laptop_lid_closed",
+        "laptop_external_display_connected",
+        "laptop_charge_limit_enabled"
+      ]
+    },
+    {
+      "name": "lifecycle",
+      "metrics": [
+        "host_boot_id_info",
+        "rs_linux_exporter_build_info",
+        "host_package_database_timestamp_seconds"
+      ]
+    },
+    {
+      "name": "wireless",
+      "metrics": [
+        "wireless_link_quality",
+        "wireless_signal_dbm",
+        "wireless_noise_dbm",
+        "wireless_discarded_packets",
+        "wireless_missed_beacons"
       ]
     },
     {

@@ -62,7 +62,7 @@ and the software reliable.
 | `smart` | ATA/NVMe SMART health, temperature, lifetime counters, endurance/spare state, and ATA attributes via bounded `smartctl -j` |
 | `edac` | Memory error detection (correctable/uncorrectable) |
 | `numa` | NUMA node memory and hit/miss statistics |
-| `ipmi` | IPMI sensor readings via /dev/ipmi0 |
+| `ipmi` | Cached IPMI analog sensor readings via /dev/ipmi0, with freshness and refresh health |
 | `mdraid` | Linux software RAID (md) array status |
 | `netdev_sysfs` | Network interface link state, speed, and duplex from sysfs |
 | `zfs` | OpenZFS ARC statistics plus pool/vdev health, capacity, error, I/O and bandwidth state |
@@ -150,8 +150,7 @@ syscalls are blocked rather than using a broad syscall allowlist.
 When configuring a spool or plugin socket outside these directories, create its
 parent directory and add a systemd drop-in with `ReadWritePaths=/absolute/path`.
 For a plugin publisher running outside the service, arrange a shared group via
-`Group=` (the socket is mode 0660). If intentionally using a socket in the host's
-`/tmp`, set `PrivateTmp=no` in a drop-in. Restart the service after changing the
+`Group=` (the socket is mode 0660). The socket parent directory must be owned by the exporter and not writable by other users; use a private subdirectory rather than a shared temporary directory. If intentionally using a subdirectory of the host's `/tmp`, set `PrivateTmp=no` in a drop-in. Restart the service after changing the
 unit or configuration. Hosts without NVMe SMART can remove `CAP_SYS_ADMIN` from
 an overridden capability list; only drop other capabilities after disabling or
 validating the corresponding collectors.
@@ -212,15 +211,25 @@ sccache_collect_dist_status = false
 systemd_unit_include = ".+"
 systemd_unit_exclude = '.+\.(automount|device|mount|scope|slice)'
 systemd_max_units = 512
+# One deadline for D-Bus connection, ListUnits, and all property reads.
+# If detail collection expires, retain completed values and report failure.
+systemd_timeout_ms = 1000
 
 # Add service start-time and TasksCurrent/TasksMax metrics. Unit state, service
 # restart counts, timers, sockets, system state/version, and virtualization stay
 # enabled in baseline mode.
 systemd_detailed_metrics = false
 
-# SMART is intentionally slower than the one-second host collection loop and
-# auto-disables when smartctl is absent. Direct ATA access may require
-# CAP_SYS_RAWIO under a hardened systemd service.
+# IPMI uses a single background refresh, with a total collection deadline
+# and a maximum two-second command receive timeout. A blocked kernel call
+# retains its single worker reservation; scrapes continue independently.
+ipmi_interval_seconds = 30
+ipmi_timeout_ms = 10000
+# IPMI sensor_key encodes owner address:channel:LUN:sensor number.
+
+# SMART refreshes in a single background worker and auto-disables when
+# smartctl is absent. Device series include the smartctl device_type selector.
+# Direct ATA access may require CAP_SYS_RAWIO under a hardened systemd service.
 smartctl_binary = "smartctl"
 smart_interval_seconds = 60
 smartctl_timeout_ms = 5000
@@ -231,7 +240,8 @@ journalctl_binary = "journalctl"
 journal_interval_seconds = 10
 journal_timeout_ms = 5000
 
-# Chrony/NTP daemon telemetry. The datasource auto-disables if chronyc is absent.
+# Chrony/NTP daemon telemetry refreshes in the background. The datasource
+# auto-disables if chronyc is absent.
 ntp_binary = "chronyc"
 ntp_interval_seconds = 30
 ntp_timeout_ms = 3000
@@ -278,6 +288,11 @@ tailscale_external_traceroute = true
 # push_spill_after_seconds = 10
 # push_spool_dir = "/var/lib/rs-linux-exporter/spool"
 # push_spool_max_bytes = 10485760
+
+# Background refresh health is exposed uniformly by collector name:
+# background_collector_refresh_in_progress, _success, _timestamp_seconds.
+# Journal reads keep the cursor of the last complete applied entry, including
+# bounded prefixes of interrupted reads; independent streams retry failures.
 
 # Optional push-plugin endpoint. Plugins send bounded TTL snapshots over a Unix
 # stream socket; scrapes only read the last accepted snapshot and never call the
@@ -344,7 +359,7 @@ idempotent enough without sender-side transactional state.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "plugin": "searxrs2",
   "ttl_seconds": 15,
   "metrics": [
@@ -360,7 +375,7 @@ idempotent enough without sender-side transactional state.
 }
 ```
 
-Metric families are exported as `<plugin>_<name>` (for example `searxrs2_requests_total`). Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family (the JSON exposition keys `_name_` and `_value_` are reserved), and stale snapshots disappear after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible so missing publishers are observable.
+Metric families use the reserved, collision-free namespace `plugin_metric_<plugin-length>_<plugin>_<name>` (for example `plugin_metric_8_searxrs2_requests_total`). The length is the ASCII plugin-name byte count. Protocol version 2 is required. Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family (the JSON exposition keys `_name_` and `_value_` are reserved), and stale snapshot payloads are discarded after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible for up to one hour after expiry (or until an expired slot is reclaimed for a new publisher). Only 64 publishers may be active; an expired publisher cannot permanently exhaust admission.
 
 This is intentionally not shared-memory IPC: metric snapshots are tiny and infrequent, while Unix sockets give a simpler failure and permission model. Plugins never execute on the Prometheus scrape path.
 

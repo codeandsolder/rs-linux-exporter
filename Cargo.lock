@@ -123,12 +123,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 
 [[package]]
-name = "cfg_aliases"
-version = "0.2.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
-
-[[package]]
 name = "clang-sys"
 version = "1.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -583,17 +577,17 @@ dependencies = [
 [[package]]
 name = "ipmi-rs"
 version = "0.6.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fipmi-transports#a0dfe3c2ee0356c04a428dcd22cf17707d564aa0"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fipmi-transports#efdce53497c51965d3666bf63e7c277cf1a4b038"
 dependencies = [
  "ipmi-rs-core",
  "log",
- "nix",
+ "rustix",
 ]
 
 [[package]]
 name = "ipmi-rs-core"
 version = "0.6.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fipmi-transports#a0dfe3c2ee0356c04a428dcd22cf17707d564aa0"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fipmi-transports#efdce53497c51965d3666bf63e7c277cf1a4b038"
 dependencies = [
  "bitflags",
  "log",
@@ -781,19 +775,6 @@ dependencies = [
  "tokio",
  "tokio-util",
  "want",
-]
-
-[[package]]
-name = "nix"
-version = "0.31.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2bc81ce8148d3b4f3274da811f11cdd824ae661ee4ef732cdb229825cf5be7f7"
-dependencies = [
- "bitflags",
- "cfg-if",
- "cfg_aliases",
- "libc",
- "memoffset",
 ]
 
 [[package]]
@@ -1045,24 +1026,9 @@ dependencies = [
 [[package]]
 name = "rtime-clock"
 version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b11a0858da3f8b76988e4cd4ce59ccc3b4336a4d12cc99cd896ea35153c7baf2"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Frtime-clock#47738b14b88b7e269af4725574e04ae2c353c65c"
 dependencies = [
  "libc",
- "nix",
- "rtime-core",
- "thiserror",
-]
-
-[[package]]
-name = "rtime-core"
-version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a571d90f61c28cc146c64eeeea143c303f7103ef63cf4dbabe6f8c83e307eaaa"
-dependencies = [
- "serde",
- "thiserror",
- "tracing",
 ]
 
 [[package]]
@@ -1787,6 +1753,7 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2",
+ "tokio",
  "uds_windows",
  "uuid",
  "windows-sys",
@@ -1920,7 +1887,4 @@ checksum = "ac67096b97c00742108c4674db6bb6178adb78c4b66a506b0e4a7a9593aa5d9e"
 dependencies = [
  "futures-core",
  "futures-io",
- "rustix",
- "socket2",
- "windows-sys",
 ]

@@ -130,6 +130,7 @@ pub enum ConfigError {
     InvalidSystemdUnitInclude(String),
     InvalidSystemdUnitExclude(String),
     InvalidSystemdMaxUnits,
+    InvalidSystemdTimeout,
     InvalidTailscaleInterval,
     InvalidTailscaleTimeout,
     InvalidTailscalePingTimeout,
@@ -139,6 +140,8 @@ pub enum ConfigError {
     InvalidPushSpoolDir(String),
     InvalidPushSpoolMaxBytes,
     InvalidPushUrl(String),
+    InvalidIpmiInterval,
+    InvalidIpmiTimeout,
     InvalidSmartInterval,
     InvalidSmartTimeout,
     InvalidJournalInterval,
@@ -169,6 +172,7 @@ impl ConfigError {
                 "sccache_server_port must be greater than zero when sccache_server_uds is unset",
             ),
             Self::InvalidSystemdMaxUnits => Some("systemd_max_units must be greater than zero"),
+            Self::InvalidSystemdTimeout => Some("systemd_timeout_ms must be between 10 and 60000"),
             Self::InvalidTailscaleInterval => {
                 Some("tailscale_interval_seconds must be between 1 and 3600")
             }
@@ -186,6 +190,8 @@ impl ConfigError {
             Self::InvalidPushSpoolMaxBytes => {
                 Some("push_spool_max_bytes must be greater than zero")
             }
+            Self::InvalidIpmiInterval => Some("ipmi_interval_seconds must be between 1 and 3600"),
+            Self::InvalidIpmiTimeout => Some("ipmi_timeout_ms must be between 10 and 120000"),
             Self::InvalidSmartInterval => {
                 Some("smart_interval_seconds must be between 5 and 86400")
             }
@@ -437,6 +443,8 @@ pub struct AppConfig {
     pub cgroup_max_units: usize,
     pub cgroup_detailed_metrics: bool,
     pub sccache_binary: String,
+    pub ipmi_interval_seconds: u64,
+    pub ipmi_timeout_ms: u64,
     pub smartctl_binary: String,
     pub smart_interval_seconds: u64,
     pub smartctl_timeout_ms: u64,
@@ -460,6 +468,7 @@ pub struct AppConfig {
     pub systemd_unit_include: String,
     pub systemd_unit_exclude: String,
     pub systemd_max_units: usize,
+    pub systemd_timeout_ms: u64,
     pub systemd_detailed_metrics: bool,
     pub tailscale_binary: String,
     pub tailscale_interval_seconds: u64,
@@ -501,6 +510,8 @@ impl Default for AppConfig {
             cgroup_max_units: 256,
             cgroup_detailed_metrics: false,
             sccache_binary: "sccache".to_string(),
+            ipmi_interval_seconds: 30,
+            ipmi_timeout_ms: 10_000,
             smartctl_binary: "smartctl".to_string(),
             smart_interval_seconds: 60,
             smartctl_timeout_ms: 5_000,
@@ -524,6 +535,7 @@ impl Default for AppConfig {
             systemd_unit_include: ".+".to_string(),
             systemd_unit_exclude: r".+\.(automount|device|mount|scope|slice)".to_string(),
             systemd_max_units: 512,
+            systemd_timeout_ms: 1000,
             systemd_detailed_metrics: false,
             tailscale_binary: "tailscale".to_string(),
             tailscale_interval_seconds: 30,
@@ -681,6 +693,16 @@ impl AppConfig {
         Ok(())
     }
 
+    fn validate_ipmi_settings(&self) -> Result<(), ConfigError> {
+        if !(1..=3_600).contains(&self.ipmi_interval_seconds) {
+            return Err(ConfigError::InvalidIpmiInterval);
+        }
+        if !(10..=120_000).contains(&self.ipmi_timeout_ms) {
+            return Err(ConfigError::InvalidIpmiTimeout);
+        }
+        Ok(())
+    }
+
     fn validate_smart_settings(&self) -> Result<(), ConfigError> {
         if !(5..=86_400).contains(&self.smart_interval_seconds) {
             return Err(ConfigError::InvalidSmartInterval);
@@ -715,6 +737,9 @@ impl AppConfig {
     }
 
     fn validate_systemd_settings(&self) -> Result<(), ConfigError> {
+        if !(10..=60_000).contains(&self.systemd_timeout_ms) {
+            return Err(ConfigError::InvalidSystemdTimeout);
+        }
         if self.systemd_max_units == 0 {
             return Err(ConfigError::InvalidSystemdMaxUnits);
         }
@@ -781,6 +806,7 @@ impl AppConfig {
         self.validate_probe_settings()?;
         self.validate_systemd_settings()?;
         self.validate_tailscale_settings()?;
+        self.validate_ipmi_settings()?;
         self.validate_smart_settings()?;
         self.validate_journal_settings()?;
         self.validate_push_settings()?;
@@ -1061,6 +1087,27 @@ mod tests {
     }
 
     #[test]
+    fn ipmi_settings_are_bounded() {
+        assert!(AppConfig::default().validate_ipmi_settings().is_ok());
+        let bad_interval = AppConfig {
+            ipmi_interval_seconds: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            bad_interval.validate_ipmi_settings(),
+            Err(ConfigError::InvalidIpmiInterval)
+        );
+        let bad_timeout = AppConfig {
+            ipmi_timeout_ms: 120_001,
+            ..Default::default()
+        };
+        assert_eq!(
+            bad_timeout.validate_ipmi_settings(),
+            Err(ConfigError::InvalidIpmiTimeout)
+        );
+    }
+
+    #[test]
     fn invalid_systemd_regexes_are_rejected() {
         let include = AppConfig {
             systemd_unit_include: "[".to_string(),
@@ -1091,6 +1138,27 @@ mod tests {
             config.validate_systemd_settings(),
             Err(ConfigError::InvalidSystemdMaxUnits)
         );
+    }
+
+    #[test]
+    fn systemd_deadline_is_bounded() {
+        for timeout in [0, 9, 60_001, u64::MAX] {
+            let config = AppConfig {
+                systemd_timeout_ms: timeout,
+                ..Default::default()
+            };
+            assert_eq!(
+                config.validate_systemd_settings(),
+                Err(ConfigError::InvalidSystemdTimeout)
+            );
+        }
+        for timeout in [10, 1000, 60_000] {
+            let config = AppConfig {
+                systemd_timeout_ms: timeout,
+                ..Default::default()
+            };
+            assert!(config.validate_systemd_settings().is_ok());
+        }
     }
 
     #[test]

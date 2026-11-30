@@ -62,7 +62,7 @@ use crate::exposition::RenderError;
 use hyper::StatusCode;
 use prometheus::IntCounter;
 use std::{net::IpAddr, sync::Mutex, time::Instant};
-use tokio::{sync::Semaphore, task::spawn_blocking};
+use tokio::{runtime::Handle, sync::Semaphore, task::spawn_blocking};
 mod http_server;
 use std::sync::OnceLock;
 
@@ -119,15 +119,15 @@ fn app_config() -> &'static AppConfig {
 /// Refreshes every enabled datasource and renders the result.
 ///
 /// Runs on the blocking pool: collectors do synchronous filesystem and netlink
-/// I/O, and `statvfs` on an unresponsive network mount or an IPMI controller
-/// that is slow to answer can block for seconds. Doing that directly in the
-/// handler would tie up an async worker thread for the duration.
+/// I/O. Doing that directly in the handler would tie up an async worker
+/// thread. D-Bus operations use the existing server runtime through its handle.
 #[expect(
     clippy::significant_drop_tightening,
     reason = "the scrape mutex must cover rendering so another refresh cannot reset metric vectors mid-encoding"
 )]
 fn refresh_and_render(
     requested_at: Instant,
+    runtime: &Handle,
     render: fn() -> Result<String, RenderError>,
 ) -> Result<String, RenderError> {
     let mut state = SCRAPE_STATE
@@ -135,7 +135,7 @@ fn refresh_and_render(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let needs_refresh = state.needs_refresh(requested_at);
     if needs_refresh {
-        collectors::update_metrics(app_config());
+        collectors::update_metrics(app_config(), runtime);
         state.last_completed = Some(Instant::now());
     }
     render()
@@ -145,11 +145,11 @@ fn refresh_and_render(
     clippy::significant_drop_tightening,
     reason = "the scrape mutex must cover rendering so another refresh cannot reset metric vectors mid-encoding"
 )]
-pub(crate) fn collect_fresh_text() -> Result<String, RenderError> {
+pub(crate) fn collect_fresh_text(runtime: &Handle) -> Result<String, RenderError> {
     let mut state = SCRAPE_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    collectors::update_metrics(app_config());
+    collectors::update_metrics(app_config(), runtime);
     state.last_completed = Some(Instant::now());
     render_text_with_push_health()
 }
@@ -202,9 +202,10 @@ async fn collect_and_render(
         .acquire()
         .await
         .map_err(|_| collection_failed())?;
+    let runtime = Handle::current();
     match spawn_blocking(move || {
         let _permit = permit;
-        refresh_and_render(requested_at, renderer)
+        refresh_and_render(requested_at, &runtime, renderer)
     })
     .await
     {
@@ -244,7 +245,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("Failed to start plugin socket: {error}");
         std::process::exit(78);
     }
-    let push_failure = push::start(config).unwrap_or_else(|error| {
+    let push_failure = push::start(config, Handle::current()).unwrap_or_else(|error| {
         eprintln!("Failed to start active metrics push worker: {error}");
         std::process::exit(78);
     });

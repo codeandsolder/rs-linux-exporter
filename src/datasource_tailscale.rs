@@ -160,7 +160,6 @@ struct TailscaleMetrics {
     peer_external_traceroute_hop_rtt_seconds: GaugeVec,
     peer_external_traceroute_hop_info: GaugeVec,
     last_refresh_timestamp_seconds: Gauge,
-    refresh_in_progress: Gauge,
 }
 
 fn register_status_metrics() -> (GaugeVec, GaugeVec, GaugeVec, GaugeVec, GaugeVec, GaugeVec) {
@@ -360,11 +359,6 @@ impl TailscaleMetrics {
                 "Unix timestamp when Tailscale telemetry last completed a background refresh"
             )
             .or_exit("tailscale_last_refresh_timestamp_seconds"),
-            refresh_in_progress: prometheus::register_gauge!(
-                "tailscale_refresh_in_progress",
-                "Whether a Tailscale telemetry background refresh is currently running"
-            )
-            .or_exit("tailscale_refresh_in_progress"),
         }
     }
 
@@ -703,7 +697,7 @@ fn apply(snapshot: &TailscaleSnapshot, refreshed_unix_seconds: f64) -> Collectio
 }
 
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    let (report, refreshing) = poll_background(
+    poll_background(
         &TAILSCALE_CACHE,
         Duration::from_secs(config.tailscale_interval_seconds),
         "tailscale",
@@ -712,11 +706,7 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
             move || collect(&settings)
         },
         |snapshot, refreshed| apply(&snapshot, refreshed),
-    );
-    metrics()
-        .refresh_in_progress
-        .set(if refreshing { 1.0 } else { 0.0 });
-    report
+    )
 }
 
 #[cfg(test)]
