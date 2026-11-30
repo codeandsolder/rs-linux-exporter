@@ -44,6 +44,11 @@ mod tests {
 
         assert_eq!(read_i64(&invalid), None);
         assert_eq!(read_u64(&invalid), None);
-        assert_eq!(read_trimmed(&dir.path().join("missing")), None);
+        let missing = dir.path().join("missing");
+        assert_eq!(read_trimmed(&missing), None);
+        assert_eq!(read_i64(&missing), None);
+        assert_eq!(read_u64(&missing), None);
+        fs::write(&invalid, "-1\n").unwrap();
+        assert_eq!(read_u64(&invalid), None);
     }
 }
