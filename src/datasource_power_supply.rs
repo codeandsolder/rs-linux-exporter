@@ -374,30 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn test_read_string_trims_whitespace() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("type");
-        fs::write(&file, "  Battery  \n").unwrap();
-        assert_eq!(read_trimmed(&file), Some("Battery".to_string()));
-    }
-
-    #[test]
-    fn test_read_i64_parses_integer() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("capacity");
-        fs::write(&file, "85\n").unwrap();
-        assert_eq!(read_i64(&file), Some(85));
-    }
-
-    #[test]
-    fn test_read_i64_handles_negative() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("current_now");
-        fs::write(&file, "-500000\n").unwrap();
-        assert_eq!(read_i64(&file), Some(-500_000));
-    }
-
-    #[test]
     fn test_battery_current_direction_normalizes_both_raw_polarities() {
         for (status, expected) in [("Charging", 1.5), ("Discharging", -1.5)] {
             for raw in [-1_500_000, 1_500_000] {

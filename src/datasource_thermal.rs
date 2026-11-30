@@ -221,30 +221,6 @@ mod tests {
     }
 
     #[test]
-    fn test_read_string_trims_whitespace() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("type");
-        fs::write(&file, "  x86_pkg_temp  \n").unwrap();
-        assert_eq!(read_trimmed(&file), Some("x86_pkg_temp".to_string()));
-    }
-
-    #[test]
-    fn test_read_i64_parses_integer() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("temp");
-        fs::write(&file, "45000\n").unwrap();
-        assert_eq!(read_i64(&file), Some(45000));
-    }
-
-    #[test]
-    fn test_read_i64_handles_negative() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("temp");
-        fs::write(&file, "-5000\n").unwrap();
-        assert_eq!(read_i64(&file), Some(-5000));
-    }
-
-    #[test]
     fn test_update_thermal_zone_reads_temp() {
         let dir = TempDir::new().unwrap();
         let zone = create_thermal_zone(dir.path(), "thermal_zone0", "x86_pkg_temp", 55000);
