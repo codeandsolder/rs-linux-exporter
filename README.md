@@ -50,7 +50,7 @@ and the software reliable.
 | `softnet` | Network soft interrupt statistics |
 | `conntrack` | Connection tracking statistics |
 | `filesystems` | Filesystem usage statistics with bounded per-mount collection and sample freshness |
-| `hwmon` | Hardware sensors from Linux hwmon (temperature, fan, voltage, power, current, frequency, alarms and thresholds) |
+| `hwmon` | Hardware sensors from Linux hwmon (temperature, fan, voltage, power, current, frequency, alarms and thresholds) (canonical chip path and kernel channel identity) |
 | `wireless` | Wireless link quality, RSSI/noise, discard counters and missed beacons from `/proc/net/wireless` |
 | `amdgpu` | AMDGPU engine busy ratio, VRAM/GTT usage, performance level and active DPM clocks from DRM sysfs |
 | `thermal` | Thermal zones and cooling devices |

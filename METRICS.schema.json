@@ -3203,7 +3203,9 @@
       "description": "Hardware monitor temperature sensor reading in Celsius",
       "labels": [
         "chip",
-        "sensor"
+        "chip_id",
+        "sensor",
+        "sensor_id"
       ]
     },
     {
@@ -3213,7 +3215,9 @@
       "description": "Hardware monitor fan speed in RPM",
       "labels": [
         "chip",
-        "sensor"
+        "chip_id",
+        "sensor",
+        "sensor_id"
       ]
     },
     {
@@ -3223,7 +3227,9 @@
       "description": "Hardware monitor voltage reading in Volts",
       "labels": [
         "chip",
-        "sensor"
+        "chip_id",
+        "sensor",
+        "sensor_id"
       ]
     },
     {
@@ -3233,7 +3239,9 @@
       "description": "Hardware monitor power reading in Watts",
       "labels": [
         "chip",
-        "sensor"
+        "chip_id",
+        "sensor",
+        "sensor_id"
       ]
     },
     {
@@ -3243,7 +3251,9 @@
       "description": "Hardware monitor current reading in Amps",
       "labels": [
         "chip",
-        "sensor"
+        "chip_id",
+        "sensor",
+        "sensor_id"
       ]
     },
     {
@@ -3253,7 +3263,9 @@
       "description": "Hardware monitor frequency sensor reading in Hertz",
       "labels": [
         "chip",
-        "sensor"
+        "chip_id",
+        "sensor",
+        "sensor_id"
       ]
     },
     {
@@ -3263,7 +3275,9 @@
       "description": "Hardware monitor temperature threshold in Celsius",
       "labels": [
         "chip",
+        "chip_id",
         "sensor",
+        "sensor_id",
         "threshold"
       ]
     },
@@ -3274,7 +3288,9 @@
       "description": "Hardware monitor alarm state (1 = asserted)",
       "labels": [
         "chip",
+        "chip_id",
         "sensor",
+        "sensor_id",
         "kind"
       ]
     },
