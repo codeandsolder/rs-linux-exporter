@@ -201,7 +201,9 @@ pub fn update_metrics(config: &AppConfig) {
         Datasource::Amdgpu,
         datasource_amdgpu::update_metrics,
     );
-    run_if_enabled(config, Datasource::Ipmi, datasource_ipmi::update_metrics);
+    run_if_enabled(config, Datasource::Ipmi, || {
+        datasource_ipmi::update_metrics(config)
+    });
     run_if_enabled(
         config,
         Datasource::Mdraid,

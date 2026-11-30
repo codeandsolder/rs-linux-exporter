@@ -2899,9 +2899,10 @@
       "name": "ipmi_sensor_reading",
       "group": "ipmi",
       "type": "GaugeVec",
-      "description": "IPMI sensor reading (unit label indicates base units)",
+      "description": "IPMI analog sensor reading in the unit indicated by its label",
       "labels": [
         "sensor",
+        "sensor_key",
         "type",
         "unit"
       ]
