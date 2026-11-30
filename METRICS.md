@@ -35,6 +35,7 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `background_collector_refresh_in_progress` | GaugeVec | Whether a background collector refresh is in progress. |
 | `background_collector_refresh_success` | GaugeVec | Whether the most recently completed background collector refresh succeeded. |
 | `background_collector_refresh_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently completed background collector refresh. |
+| `background_collector_last_success_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently successful background collector refresh. |
 
 ## cgroup
 
@@ -490,7 +491,7 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `zfs_pool_iops` | GaugeVec | ZFS pool average operations per second reported by zpool iostat. |
 | `zfs_pool_bandwidth_bytes_per_second` | GaugeVec | ZFS pool average bandwidth reported by zpool iostat. |
 | `zfs_pool_errors` | GaugeVec | Current ZFS pool read/write/checksum error counters. |
-| `zfs_vdev_errors` | GaugeVec | Current ZFS vdev read/write/checksum error counters. |
+| `zfs_vdev_errors` | GaugeVec | Current ZFS vdev read/write/checksum error counters, keyed by stable vdev GUID. |
 
 ## softnet
 
@@ -1049,6 +1050,8 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 ### background_collector_refresh_success labels: `collector`
 
 ### background_collector_refresh_timestamp_seconds labels: `collector`
+
+### background_collector_last_success_timestamp_seconds labels: `collector`
 
 ### procfs (raw metric families)
 

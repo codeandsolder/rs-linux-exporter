@@ -311,7 +311,7 @@ impl ZpoolMetrics {
             .or_exit("zfs_pool_errors"),
             vdev_errors: prometheus::register_gauge_vec!(
                 "zfs_vdev_errors",
-                "Current ZFS vdev read/write/checksum error counters.",
+                "Current ZFS vdev read/write/checksum error counters, keyed by stable vdev GUID.",
                 &["pool", "vdev", "kind"]
             )
             .or_exit("zfs_vdev_errors"),
@@ -480,9 +480,6 @@ fn parse_pool_status(output: &str) -> Result<Vec<PoolStatusRow>, String> {
         }
         let mut fields = trimmed.split_whitespace();
         let Some(name) = fields.next() else { continue };
-        if name == "NAME" {
-            continue;
-        }
         let Some(state) = fields.next() else {
             // Vdev allocation-class headings are not devices.
             if matches!(name, "logs" | "cache" | "spares" | "special" | "dedup") {
@@ -490,6 +487,9 @@ fn parse_pool_status(output: &str) -> Result<Vec<PoolStatusRow>, String> {
             }
             return Err(format!("unexpected zpool status row: {line:?}"));
         };
+        if name == "NAME" && state == "STATE" {
+            continue;
+        }
         let Some(pool_name) = pool else {
             return Err("zpool config without pool identity".to_owned());
         };

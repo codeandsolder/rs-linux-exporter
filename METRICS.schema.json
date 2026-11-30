@@ -62,6 +62,15 @@
       ]
     },
     {
+      "name": "background_collector_last_success_timestamp_seconds",
+      "group": "Core",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recently successful background collector refresh.",
+      "labels": [
+        "collector"
+      ]
+    },
+    {
       "name": "cgroup_units",
       "group": "cgroup",
       "type": "Gauge",
@@ -3733,7 +3742,7 @@
       "name": "zfs_vdev_errors",
       "group": "zfs",
       "type": "GaugeVec",
-      "description": "Current ZFS vdev read/write/checksum error counters.",
+      "description": "Current ZFS vdev read/write/checksum error counters, keyed by stable vdev GUID.",
       "labels": [
         "pool",
         "vdev",
@@ -3982,7 +3991,8 @@
         "node_scrape_collector_success",
         "background_collector_refresh_in_progress",
         "background_collector_refresh_success",
-        "background_collector_refresh_timestamp_seconds"
+        "background_collector_refresh_timestamp_seconds",
+        "background_collector_last_success_timestamp_seconds"
       ]
     },
     {
