@@ -22,6 +22,11 @@ use crate::{
     metrics_requests_total, render_text_with_push_health, runtime,
 };
 
+// The exporter has one serialized collector; thousands of idle connections
+// or multiplexed scrapes cannot improve throughput. Bound both resources.
+const MAX_HTTP_CONNECTIONS: usize = 128;
+const MAX_HTTP2_STREAMS: u32 = 16;
+
 pub type HttpResponse = Response<Full<Bytes>>;
 
 fn response(
@@ -123,6 +128,12 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         .http1()
         .timer(TokioTimer::new())
         .header_read_timeout(Duration::from_secs(30));
+    let _ = builder
+        .http2()
+        .timer(TokioTimer::new())
+        .max_concurrent_streams(MAX_HTTP2_STREAMS)
+        .keep_alive_interval(Duration::from_secs(30))
+        .keep_alive_timeout(Duration::from_secs(10));
     if let Err(error) = builder
         .serve_connection(TokioIo::new(stream), service)
         .await
@@ -168,14 +179,29 @@ pub async fn serve(bind: SocketAddr, tls: Option<SslAcceptor>) -> io::Result<()>
         listener.local_addr()?,
         if tls.is_some() { "HTTPS" } else { "HTTP" }
     );
+    serve_listener(listener, tls, MAX_HTTP_CONNECTIONS).await
+}
+
+async fn serve_listener(
+    listener: TcpListener,
+    tls: Option<SslAcceptor>,
+    max_connections: usize,
+) -> io::Result<()> {
     let mut tasks = JoinSet::new();
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
+            _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
-            Some(_) = tasks.join_next(), if !tasks.is_empty() => {},
-            accepted = listener.accept() => {
+            Some(result) = tasks.join_next(), if !tasks.is_empty() => {
+                if let Err(error) = result {
+                    eprintln!("HTTP connection task failed: {error}");
+                }
+            },
+            // At capacity, leave new connections in the kernel listen backlog
+            // instead of accepting and allocating unbounded tasks or sockets.
+            accepted = listener.accept(), if tasks.len() < max_connections => {
                 let (stream, peer) = accepted?;
                 let _ = tasks.spawn(accept_connection(stream, peer, tls.clone()));
             },
@@ -183,4 +209,41 @@ pub async fn serve(bind: SocketAddr, tls: Option<SslAcceptor>) -> io::Result<()>
     }
     tasks.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn connection_admission_waits_for_an_existing_slot() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
+        let address = listener.local_addr().expect("local address");
+        let server = tokio::spawn(serve_listener(listener, None, 1));
+        let first = TcpStream::connect(address).await.expect("first connection");
+        let mut second = TcpStream::connect(address)
+            .await
+            .expect("queued connection");
+        second
+            .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("request");
+        let mut byte = [0];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), second.read(&mut byte))
+                .await
+                .is_err()
+        );
+        drop(first);
+        let mut response = Vec::new();
+        let _bytes_read =
+            tokio::time::timeout(Duration::from_secs(2), second.read_to_end(&mut response))
+                .await
+                .expect("admitted before deadline")
+                .expect("response");
+        assert!(response.starts_with(b"HTTP/1.1 200"));
+        server.abort();
+        assert!(server.await.expect_err("server aborted").is_cancelled());
+    }
 }

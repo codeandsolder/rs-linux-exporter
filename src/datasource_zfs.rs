@@ -1,6 +1,8 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_i64, prometheus_u64};
+use crate::metric_support::{
+    RegisterMetricResultExt, monotonic_delta, prometheus_i64, prometheus_u64,
+};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, Gauge, GaugeVec};
 use std::collections::BTreeMap;
@@ -180,11 +182,7 @@ fn update_access_counters(
             continue;
         };
         let old = previous.insert(field, current).unwrap_or(0);
-        let delta = if current >= old {
-            current - old
-        } else {
-            current
-        };
+        let delta = monotonic_delta(old, current);
         metrics
             .accesses_total
             .with_label_values(&[field])
@@ -356,6 +354,7 @@ fn run_zpool(args: &[&str], description: &str) -> Result<String, String> {
         2 * 1024 * 1024,
         description,
     )
+    .map_err(|error| error.to_string())
 }
 
 fn parse_pool_list(metrics: &ZpoolMetrics, output: &str) -> Result<(), String> {

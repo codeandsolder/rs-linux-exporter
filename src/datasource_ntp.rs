@@ -448,6 +448,7 @@ fn run_chronyc(config: &AppConfig, args: &[&str]) -> Result<String, String> {
         256 * 1024,
         "chronyc command",
     )
+    .map_err(|error| error.to_string())
 }
 
 fn collect(

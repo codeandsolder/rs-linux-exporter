@@ -2,20 +2,19 @@ use crate::collection::CollectionReport;
 use crate::config::{AppConfig, ProbeTarget};
 use crate::metric_support::RegisterMetricResultExt;
 use crate::probe::{PingResult, TraceResult};
-use crate::refresh::AsyncRefreshCache;
+use crate::refresh::{RefreshState, bounded_probe_map, poll_background};
 use crate::runtime::debug_enabled;
 use prometheus::GaugeVec;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct TargetSnapshot {
     name: String,
     ping: Option<Result<PingResult, String>>,
     trace: Option<Result<TraceResult, String>>,
 }
 
-#[derive(Clone)]
 struct ProbeSettings {
     targets: Vec<ProbeTarget>,
     ping_binary: String,
@@ -189,8 +188,7 @@ impl ProbeMetrics {
 }
 
 static PROBE_METRICS: OnceLock<ProbeMetrics> = OnceLock::new();
-static PROBE_CACHE: Mutex<AsyncRefreshCache<Vec<TargetSnapshot>>> =
-    Mutex::new(AsyncRefreshCache::new());
+static PROBE_CACHE: Mutex<RefreshState<Vec<TargetSnapshot>>> = Mutex::new(RefreshState::new());
 
 fn metrics() -> &'static ProbeMetrics {
     PROBE_METRICS.get_or_init(ProbeMetrics::new)
@@ -217,52 +215,23 @@ fn collect_target(settings: &ProbeSettings, target: &ProbeTarget) -> TargetSnaps
     }
 }
 
-fn collect(settings: &ProbeSettings) -> Vec<TargetSnapshot> {
-    std::thread::scope(|scope| {
-        settings
-            .targets
-            .iter()
-            .map(|target| scope.spawn(move || collect_target(settings, target)))
-            .filter_map(|handle| handle.join().ok())
-            .collect()
-    })
-}
-
-fn start_refresh(settings: ProbeSettings) {
-    let _refresh_thread = std::thread::spawn(move || {
-        let snapshot = collect(&settings);
-        let refreshed_unix_seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |duration| duration.as_secs_f64());
-        let mut cache = PROBE_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.finish_refresh(snapshot, refreshed_unix_seconds);
-    });
+fn collect(settings: &ProbeSettings) -> Result<Vec<TargetSnapshot>, String> {
+    bounded_probe_map(&settings.targets, |target| collect_target(settings, target))
 }
 
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    let interval = Duration::from_secs(config.probe_interval_seconds);
-    let refresh = {
-        let mut cache = PROBE_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.begin_scrape(interval)
-    };
-
-    if refresh.should_refresh {
-        start_refresh(ProbeSettings::from_config(config));
-    }
+    let (report, refreshing) = poll_background(
+        &PROBE_CACHE,
+        Duration::from_secs(config.probe_interval_seconds),
+        "network probes",
+        || {
+            let settings = ProbeSettings::from_config(config);
+            move || collect(&settings)
+        },
+        |snapshot, refreshed| metrics().apply(&snapshot, refreshed),
+    );
     metrics()
         .refresh_in_progress
-        .set(if refresh.refreshing { 1.0 } else { 0.0 });
-    let report = match (refresh.snapshot, refresh.refreshed_unix_seconds) {
-        (Some(snapshot), Some(refreshed)) => metrics().apply(&snapshot, refreshed),
-        _ => CollectionReport::success(),
-    };
-    if refresh.report_pending {
-        report
-    } else {
-        CollectionReport::success()
-    }
+        .set(if refreshing { 1.0 } else { 0.0 });
+    report
 }

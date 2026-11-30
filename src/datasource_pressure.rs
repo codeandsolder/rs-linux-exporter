@@ -1,5 +1,5 @@
 use crate::collection::CollectionReport;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
 use procfs::prelude::Current;
 use procfs::{CpuPressure, IoPressure, MemoryPressure, PressureRecord};
 use prometheus::{Counter, GaugeVec};
@@ -21,14 +21,7 @@ impl MonotonicPressureCounter {
 
     fn update(&self, current_micros: u64) {
         let previous = self.previous_micros.swap(current_micros, Ordering::Relaxed);
-        let delta = if current_micros >= previous {
-            current_micros - previous
-        } else {
-            // PSI totals reset only with the kernel. If the exporter somehow
-            // survives such a reset, start accumulating the new epoch rather
-            // than freezing until it catches the old value.
-            current_micros
-        };
+        let delta = monotonic_delta(previous, current_micros);
         self.metric.inc_by(prometheus_u64(delta) / 1_000_000.0);
     }
 }

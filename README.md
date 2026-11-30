@@ -109,6 +109,8 @@ If sensors are missing:
 
 See [lm_sensors ArchWiki](https://wiki.archlinux.org/title/Lm_sensors) for detailed guidance.
 
+HTTP admission is bounded to 128 live connections and 16 concurrent HTTP/2 streams per connection. Excess TCP connections remain in the kernel listen backlog until a slot is available.
+
 ## Configuration
 
 Configuration is optional. Create a `config.toml` file in the working directory.
@@ -233,6 +235,9 @@ ntp_timeout_ms = 3000
 # Generic active network probes. Empty by default, so the exporter generates no
 # external probe traffic unless targets are explicitly configured. Expensive
 # traceroutes refresh in a background worker and never block /metrics.
+# At most eight target jobs run concurrently per collector refresh.
+# Hostname traceroutes use GNU getent (libc-bin); DNS resolution and mtr share
+# the configured traceroute deadline.
 probe_interval_seconds = 30
 probe_timeout_ms = 3000
 probe_traceroute_timeout_ms = 10000
@@ -249,6 +254,7 @@ traceroute = true
 # Tailscale telemetry. If tailscale is installed, status/netcheck and online-peer
 # TSMP/ICMP probes refresh in the background. External traceroute follows the
 # peer's current direct public endpoint when Tailscale exposes one.
+# At most eight peer jobs run concurrently per refresh; all peers are retained.
 tailscale_binary = "tailscale"
 tailscale_interval_seconds = 30
 tailscale_timeout_ms = 15000
@@ -258,7 +264,9 @@ tailscale_probe_icmp = true
 tailscale_external_traceroute = true
 
 # Optional active push. Samples are timestamped when collected and sent as
-# gzip-compressed Prometheus text. The HTTP /metrics endpoint remains available
+# gzip-compressed Prometheus text. Temporary admission errors do not stop the
+# sampler; a closed delivery worker terminates the service for supervised restart.
+# The HTTP /metrics endpoint remains available
 # for compatibility/debugging but is not involved in the push path.
 # push_url = "http://127.0.0.1:8428/api/v1/import/prometheus?extra_label=instance=myhost&extra_label=resolution=raw"
 # push_interval_ms = 1000

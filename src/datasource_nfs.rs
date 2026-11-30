@@ -1,5 +1,5 @@
 use crate::collection::CollectionReport;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, GaugeVec};
 use std::collections::{HashMap, HashSet};
@@ -206,14 +206,6 @@ fn push_counter<F: Copy>(
         },
         value,
     });
-}
-
-const fn monotonic_delta(previous: u64, current: u64) -> u64 {
-    if current >= previous {
-        current - previous
-    } else {
-        current
-    }
 }
 
 fn parse_u64_values(line_number: usize, key: &str, fields: &[&str]) -> Result<Vec<u64>, String> {
@@ -1176,11 +1168,5 @@ mod tests {
             .map(|family| family.get_metric().len())
             .sum::<usize>();
         assert_eq!(remaining, 0);
-    }
-
-    #[test]
-    fn monotonic_delta_handles_counter_reset() {
-        assert_eq!(monotonic_delta(10, 15), 5);
-        assert_eq!(monotonic_delta(10, 2), 2);
     }
 }

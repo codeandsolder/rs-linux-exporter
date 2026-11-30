@@ -167,15 +167,41 @@ fn due(interval: Duration) -> bool {
     true
 }
 
-fn run_smartctl(config: &AppConfig, args: &[&str], description: &str) -> Result<String, String> {
+struct SmartOutput {
+    text: String,
+    incomplete: bool,
+    device_unavailable: bool,
+}
+
+fn run_smartctl(
+    config: &AppConfig,
+    args: &[&str],
+    description: &str,
+) -> Result<SmartOutput, String> {
     let mut command = Command::new(&config.smartctl_binary);
     let _command = command.args(args);
-    crate::subprocess::run_bounded_allow_failure(
+    let output = crate::subprocess::run_bounded_output(
         command,
         Duration::from_millis(config.smartctl_timeout_ms),
         4 * 1024 * 1024,
         description,
     )
+    .map_err(|error| error.to_string())?;
+    // smartctl uses a bitmask: bits 0–2 describe command/collection errors;
+    // bits 3–7 report drive health findings and must not hide valid telemetry.
+    let Some(status) = output.status.code() else {
+        return Err(output.into_exit_error(description).to_string());
+    };
+    if status & 1 != 0 {
+        return Err(output.into_exit_error(description).to_string());
+    }
+    Ok(SmartOutput {
+        text: output
+            .into_stdout(description)
+            .map_err(|error| error.to_string())?,
+        incomplete: status & 0b110 != 0,
+        device_unavailable: status & 0b010 != 0,
+    })
 }
 
 fn number(value: &Value, path: &[&str]) -> Option<f64> {
@@ -333,9 +359,13 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
     if !due(Duration::from_secs(config.smart_interval_seconds)) {
         return CollectionReport::success();
     }
+    let mut report = CollectionReport::success();
     let scan =
         match run_smartctl(config, &["--scan-open", "-j"], "smartctl scan").and_then(|output| {
-            serde_json::from_str::<ScanOutput>(&output)
+            if output.incomplete {
+                report.record_error();
+            }
+            serde_json::from_str::<ScanOutput>(&output.text)
                 .map_err(|error| format!("parse smartctl scan JSON: {error}"))
         }) {
             Ok(scan) => scan,
@@ -349,7 +379,6 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
 
     let metrics = metrics();
     metrics.reset();
-    let mut report = CollectionReport::success();
     for device in scan.devices {
         let args = [
             "-a",
@@ -359,7 +388,13 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
             device.name.as_str(),
         ];
         match run_smartctl(config, &args, "smartctl device").and_then(|output| {
-            serde_json::from_str::<Value>(&output)
+            if output.device_unavailable {
+                return Err("smartctl could not open device".to_owned());
+            }
+            if output.incomplete {
+                report.record_error();
+            }
+            serde_json::from_str::<Value>(&output.text)
                 .map_err(|error| format!("parse smartctl device JSON: {error}"))
         }) {
             Ok(value) => apply_device(metrics, &device, &value),
@@ -377,6 +412,35 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smartctl_health_bits_preserve_data_but_collection_bits_are_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("test directory");
+        let binary = dir.path().join("smartctl");
+        let mut config = AppConfig::default();
+        config.smartctl_binary = binary.to_str().expect("UTF-8 path").to_owned();
+        config.smartctl_timeout_ms = 1000;
+        for (code, incomplete, unavailable) in [
+            (0, false, false),
+            (2, true, true),
+            (4, true, false),
+            (8, false, false),
+            (128, false, false),
+            (132, true, false),
+        ] {
+            std::fs::write(&binary, format!("#!/bin/sh\nprintf '{{}}'\nexit {code}\n"))
+                .expect("write fixture");
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
+                .expect("executable fixture");
+            let output = run_smartctl(&config, &[], "test smartctl").expect("JSON output");
+            assert_eq!(output.text, "{}");
+            assert_eq!(output.incomplete, incomplete);
+            assert_eq!(output.device_unavailable, unavailable);
+        }
+        std::fs::write(&binary, "#!/bin/sh\nexit 1\n").expect("write fixture");
+        assert!(run_smartctl(&config, &[], "test smartctl").is_err());
+    }
 
     #[test]
     fn parses_scan_json() {

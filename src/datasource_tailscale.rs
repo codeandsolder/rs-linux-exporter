@@ -2,7 +2,7 @@ use crate::collection::CollectionReport;
 use crate::config::AppConfig;
 use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
 use crate::probe::TraceResult;
-use crate::refresh::AsyncRefreshCache;
+use crate::refresh::{RefreshState, bounded_probe_map, poll_background};
 use crate::runtime::debug_enabled;
 use prometheus::{Gauge, GaugeVec};
 use serde::Deserialize;
@@ -11,11 +11,11 @@ use std::net::SocketAddr;
 use std::process::Command;
 use std::str::FromStr;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const PATH_STATES: &[&str] = &["direct", "peer_relay", "derp", "offline", "unknown"];
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct StatusPeer {
     #[serde(rename = "HostName")]
@@ -38,7 +38,7 @@ struct StatusPeer {
     active: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct TailscaleStatus {
     #[serde(rename = "BackendState")]
@@ -49,7 +49,7 @@ struct TailscaleStatus {
     peers: HashMap<String, StatusPeer>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Netcheck {
     #[serde(rename = "PreferredDERP")]
@@ -66,14 +66,36 @@ struct Netcheck {
     global_v6: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
+enum PingKind {
+    Tsmp,
+    Icmp,
+}
+
+impl PingKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Tsmp => "tsmp",
+            Self::Icmp => "icmp",
+        }
+    }
+
+    const fn flag(self) -> &'static str {
+        match self {
+            Self::Tsmp => "--tsmp",
+            Self::Icmp => "--icmp",
+        }
+    }
+}
+
+#[derive(Debug)]
 struct PingSnapshot {
-    kind: &'static str,
+    kind: PingKind,
     success: bool,
     rtt_seconds: Option<f64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct PeerSnapshot {
     identity: String,
     peer: StatusPeer,
@@ -81,14 +103,14 @@ struct PeerSnapshot {
     trace: Option<Result<TraceResult, String>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct TailscaleSnapshot {
-    status: TailscaleStatus,
+    backend_state: String,
+    self_node: StatusPeer,
     netcheck: Result<Netcheck, String>,
     peers: Vec<PeerSnapshot>,
 }
 
-#[derive(Clone)]
 struct Settings {
     tailscale_binary: String,
     mtr_binary: String,
@@ -370,8 +392,7 @@ impl TailscaleMetrics {
 }
 
 static TAILSCALE_METRICS: OnceLock<TailscaleMetrics> = OnceLock::new();
-static TAILSCALE_CACHE: Mutex<AsyncRefreshCache<Result<TailscaleSnapshot, String>>> =
-    Mutex::new(AsyncRefreshCache::new());
+static TAILSCALE_CACHE: Mutex<RefreshState<TailscaleSnapshot>> = Mutex::new(RefreshState::new());
 
 fn metrics() -> &'static TailscaleMetrics {
     TAILSCALE_METRICS.get_or_init(TailscaleMetrics::new)
@@ -381,6 +402,7 @@ fn run_tailscale(settings: &Settings, args: &[&str], description: &str) -> Resul
     let mut command = Command::new(&settings.tailscale_binary);
     let _command = command.args(args);
     crate::subprocess::run_bounded(command, settings.timeout, 1024 * 1024, description)
+        .map_err(|error| error.to_string())
 }
 
 fn parse_ping_rtt(output: &str) -> Option<f64> {
@@ -389,15 +411,15 @@ fn parse_ping_rtt(output: &str) -> Option<f64> {
     if value == "<1" {
         return Some(0.001);
     }
-    value.parse::<f64>().ok().map(|ms| ms / 1_000.0)
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|ms| ms.is_finite() && *ms >= 0.0)
+        .map(|ms| ms / 1_000.0)
 }
 
-fn run_peer_ping(settings: &Settings, target: &str, kind: &'static str) -> PingSnapshot {
-    let flag = match kind {
-        "tsmp" => "--tsmp",
-        "icmp" => "--icmp",
-        _ => unreachable!("fixed ping kind"),
-    };
+fn run_peer_ping(settings: &Settings, target: &str, kind: PingKind) -> PingSnapshot {
+    let flag = kind.flag();
     let timeout = format!("{}ms", settings.ping_timeout.as_millis());
     let mut command = Command::new(&settings.tailscale_binary);
     let _command = command.args(["ping", flag, "--c", "1", "--timeout", &timeout, target]);
@@ -412,19 +434,9 @@ fn run_peer_ping(settings: &Settings, target: &str, kind: &'static str) -> PingS
             success: true,
             rtt_seconds: parse_ping_rtt(&output),
         },
-        Err(error) if error.contains("exited with") || error.contains("timed out") => {
-            if debug_enabled() {
-                eprintln!("tailscale {kind} ping {target}: {error}");
-            }
-            PingSnapshot {
-                kind,
-                success: false,
-                rtt_seconds: None,
-            }
-        }
         Err(error) => {
             if debug_enabled() {
-                eprintln!("tailscale {kind} ping {target}: {error}");
+                eprintln!("tailscale {} ping {target}: {error}", kind.label());
             }
             PingSnapshot {
                 kind,
@@ -463,10 +475,10 @@ fn collect_peer(settings: &Settings, peer: StatusPeer) -> PeerSnapshot {
     let mut pings = Vec::new();
     if let Some(target) = peer.online.then(|| peer_probe_target(&peer)).flatten() {
         if settings.probe_tsmp {
-            pings.push(run_peer_ping(settings, target, "tsmp"));
+            pings.push(run_peer_ping(settings, target, PingKind::Tsmp));
         }
         if settings.probe_icmp {
-            pings.push(run_peer_ping(settings, target, "icmp"));
+            pings.push(run_peer_ping(settings, target, PingKind::Icmp));
         }
     }
     let trace = (settings.external_traceroute && peer.online)
@@ -490,7 +502,11 @@ fn collect_peer(settings: &Settings, peer: StatusPeer) -> PeerSnapshot {
 
 fn collect(settings: &Settings) -> Result<TailscaleSnapshot, String> {
     let status_output = run_tailscale(settings, &["status", "--json"], "tailscale status")?;
-    let status: TailscaleStatus = serde_json::from_str(&status_output)
+    let TailscaleStatus {
+        backend_state,
+        self_node,
+        peers,
+    } = serde_json::from_str(&status_output)
         .map_err(|error| format!("parse tailscale status JSON: {error}"))?;
     let netcheck = run_tailscale(
         settings,
@@ -501,17 +517,10 @@ fn collect(settings: &Settings) -> Result<TailscaleSnapshot, String> {
         serde_json::from_str(&output)
             .map_err(|error| format!("parse tailscale netcheck JSON: {error}"))
     });
-    let peers = std::thread::scope(|scope| {
-        status
-            .peers
-            .values()
-            .cloned()
-            .map(|peer| scope.spawn(move || collect_peer(settings, peer)))
-            .filter_map(|handle| handle.join().ok())
-            .collect()
-    });
+    let peers = bounded_probe_map(peers.into_values(), |peer| collect_peer(settings, peer))?;
     Ok(TailscaleSnapshot {
-        status,
+        backend_state,
+        self_node,
         netcheck,
         peers,
     })
@@ -602,9 +611,9 @@ fn apply(snapshot: &TailscaleSnapshot, refreshed_unix_seconds: f64) -> Collectio
     metrics.reset();
     metrics
         .backend_state_info
-        .with_label_values(&[&snapshot.status.backend_state])
+        .with_label_values(&[&snapshot.backend_state])
         .set(1.0);
-    let self_node = &snapshot.status.self_node;
+    let self_node = &snapshot.self_node;
     metrics
         .self_info
         .with_label_values(&[
@@ -666,12 +675,12 @@ fn apply(snapshot: &TailscaleSnapshot, refreshed_unix_seconds: f64) -> Collectio
         for ping in &snapshot.pings {
             metrics
                 .peer_ping_success
-                .with_label_values(&[identity, ping.kind])
+                .with_label_values(&[identity, ping.kind.label()])
                 .set(if ping.success { 1.0 } else { 0.0 });
             if let Some(rtt) = ping.rtt_seconds {
                 metrics
                     .peer_ping_rtt_seconds
-                    .with_label_values(&[identity, ping.kind])
+                    .with_label_values(&[identity, ping.kind.label()])
                     .set(rtt);
             }
         }
@@ -693,48 +702,21 @@ fn apply(snapshot: &TailscaleSnapshot, refreshed_unix_seconds: f64) -> Collectio
     report
 }
 
-fn start_refresh(settings: Settings) {
-    let _refresh_thread = std::thread::spawn(move || {
-        let snapshot = collect(&settings);
-        let refreshed_unix_seconds = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0.0, |duration| duration.as_secs_f64());
-        let mut cache = TAILSCALE_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.finish_refresh(snapshot, refreshed_unix_seconds);
-    });
-}
-
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    let interval = Duration::from_secs(config.tailscale_interval_seconds);
-    let refresh = {
-        let mut cache = TAILSCALE_CACHE
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.begin_scrape(interval)
-    };
-    if refresh.should_refresh {
-        start_refresh(Settings::from_config(config));
-    }
+    let (report, refreshing) = poll_background(
+        &TAILSCALE_CACHE,
+        Duration::from_secs(config.tailscale_interval_seconds),
+        "tailscale",
+        || {
+            let settings = Settings::from_config(config);
+            move || collect(&settings)
+        },
+        |snapshot, refreshed| apply(&snapshot, refreshed),
+    );
     metrics()
         .refresh_in_progress
-        .set(if refresh.refreshing { 1.0 } else { 0.0 });
-    let report = match (refresh.snapshot, refresh.refreshed_unix_seconds) {
-        (Some(Ok(snapshot)), Some(refreshed)) => apply(&snapshot, refreshed),
-        (Some(Err(error)), _) => {
-            if debug_enabled() {
-                eprintln!("tailscale: {error}");
-            }
-            CollectionReport::error()
-        }
-        _ => CollectionReport::success(),
-    };
-    if refresh.report_pending {
-        report
-    } else {
-        CollectionReport::success()
-    }
+        .set(if refreshing { 1.0 } else { 0.0 });
+    report
 }
 
 #[cfg(test)]
@@ -747,6 +729,8 @@ mod tests {
             parse_ping_rtt("pong from host (100.64.0.1) via TSMP in 40ms\n"),
             Some(0.04)
         );
+        assert_eq!(parse_ping_rtt("pong from host in NaNms"), None);
+        assert_eq!(parse_ping_rtt("pong from host in -1ms"), None);
     }
 
     #[test]
