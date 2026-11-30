@@ -234,15 +234,18 @@ fn initialize_cursor(settings: &JournalSettings) -> Result<Cursor, String> {
         "journalctl cursor",
     )
     .map_err(|error| error.to_string())?;
-    if let Some(cursor) = extract_cursor(&output) {
-        Ok(Cursor::After(cursor))
-    } else if output.trim().is_empty() || output.trim() == "-- No entries --" {
-        // A genuinely empty journal has no tail cursor. The first later
-        // entry must be read, rather than discarded by tail initialization.
-        Ok(Cursor::Beginning)
-    } else {
-        Err("journalctl returned no cursor".to_owned())
-    }
+    extract_cursor(&output).map_or_else(
+        || {
+            if output.trim().is_empty() || output.trim() == "-- No entries --" {
+                // A genuinely empty journal has no tail cursor. The first later
+                // entry must be read, rather than discarded by tail initialization.
+                Ok(Cursor::Beginning)
+            } else {
+                Err("journalctl returned no cursor".to_owned())
+            }
+        },
+        |cursor| Ok(Cursor::After(cursor)),
+    )
 }
 
 struct StreamBatch {
