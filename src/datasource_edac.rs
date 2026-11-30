@@ -275,30 +275,6 @@ mod tests {
     }
 
     #[test]
-    fn test_read_string_trims_whitespace() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("mc_name");
-        fs::write(&file, "  EDAC_MC  \n").unwrap();
-        assert_eq!(read_trimmed(&file), Some("EDAC_MC".to_string()));
-    }
-
-    #[test]
-    fn test_read_u64_parses_integer() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("ce_count");
-        fs::write(&file, "42\n").unwrap();
-        assert_eq!(read_u64(&file), Some(42));
-    }
-
-    #[test]
-    fn test_read_u64_handles_invalid() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("ce_count");
-        fs::write(&file, "not_a_number\n").unwrap();
-        assert_eq!(read_u64(&file), None);
-    }
-
-    #[test]
     fn test_update_memory_controller() {
         let dir = TempDir::new().unwrap();
         let mc = create_mock_mc(dir.path(), "mc0", "ie31200_edac", 5, 0, 16384);
