@@ -102,6 +102,7 @@ struct RefreshMetrics {
     in_progress: GaugeVec,
     success: GaugeVec,
     timestamp_seconds: GaugeVec,
+    last_success_timestamp_seconds: GaugeVec,
 }
 
 impl RefreshMetrics {
@@ -125,6 +126,12 @@ impl RefreshMetrics {
                 &["collector"]
             )
             .or_exit("background_collector_refresh_timestamp_seconds"),
+            last_success_timestamp_seconds: prometheus::register_gauge_vec!(
+                "background_collector_last_success_timestamp_seconds",
+                "Unix timestamp of the most recently successful background collector refresh.",
+                &["collector"]
+            )
+            .or_exit("background_collector_last_success_timestamp_seconds"),
         }
     }
 
@@ -135,6 +142,11 @@ impl RefreshMetrics {
         self.timestamp_seconds
             .with_label_values(&[name])
             .set(timestamp);
+        if report.is_success() {
+            self.last_success_timestamp_seconds
+                .with_label_values(&[name])
+                .set(timestamp);
+        }
     }
 }
 
@@ -372,6 +384,52 @@ mod tests {
         );
         assert!(report.is_success());
         assert_eq!(applied.get(), 7);
+    }
+
+    #[test]
+    fn failed_refresh_preserves_published_data_and_last_success_time() {
+        use std::cell::Cell;
+        static STATE: Mutex<RefreshState<u32>> = Mutex::new(RefreshState::new());
+        let published = Cell::new(0);
+        let interval = Duration::from_secs(30);
+        let name = "refresh_failure_test";
+        let poll = || {
+            poll_background(
+                &STATE,
+                interval,
+                name,
+                || || Err("unexpected worker".to_owned()),
+                |value, _| {
+                    published.set(value);
+                    CollectionReport::success()
+                },
+            )
+        };
+        STATE
+            .lock()
+            .expect("state")
+            .finish_at(Ok(7), 123.0, Instant::now());
+        assert!(poll().is_success());
+        STATE.lock().expect("state").finish_at(
+            Err("failed refresh".to_owned()),
+            456.0,
+            Instant::now(),
+        );
+        assert!(!poll().is_success());
+        assert_eq!(published.get(), 7);
+        let metrics = METRICS.get().expect("metrics");
+        assert_eq!(metrics.success.with_label_values(&[name]).get(), 0.0);
+        assert_eq!(
+            metrics.timestamp_seconds.with_label_values(&[name]).get(),
+            456.0
+        );
+        assert_eq!(
+            metrics
+                .last_success_timestamp_seconds
+                .with_label_values(&[name])
+                .get(),
+            123.0
+        );
     }
 
     #[test]

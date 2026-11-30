@@ -56,6 +56,7 @@ mod refresh;
 mod runtime;
 mod subprocess;
 mod sysfs;
+mod unix_socket;
 
 use crate::config::AppConfig;
 use crate::exposition::RenderError;

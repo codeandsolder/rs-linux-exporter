@@ -15,6 +15,7 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1 << 20;
 #[derive(Debug)]
 enum Failure {
     Io(io::Error),
+    Spawn(io::Error),
     Timeout(Duration),
     OutputLimit(u64),
     MissingPipe,
@@ -44,6 +45,10 @@ impl CommandError {
         }
     }
 
+    pub fn spawn_not_found(&self) -> bool {
+        matches!(&self.failure, Failure::Spawn(error) if error.kind() == io::ErrorKind::NotFound)
+    }
+
     pub fn exit_code(&self) -> Option<i32> {
         match &self.failure {
             Failure::Exit { status, .. } => status.code(),
@@ -56,7 +61,7 @@ impl fmt::Display for CommandError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let context = &self.context;
         match &self.failure {
-            Failure::Io(error) => write!(formatter, "{context}: {error}"),
+            Failure::Io(error) | Failure::Spawn(error) => write!(formatter, "{context}: {error}"),
             Failure::Timeout(timeout) => write!(
                 formatter,
                 "{context} timed out after {} ms",
@@ -79,7 +84,7 @@ impl fmt::Display for CommandError {
 impl std::error::Error for CommandError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match &self.failure {
-            Failure::Io(error) => Some(error),
+            Failure::Io(error) | Failure::Spawn(error) => Some(error),
             Failure::InvalidUtf8(error) => Some(error),
             _ => None,
         }
@@ -251,7 +256,9 @@ fn run_capture(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| CommandError::io(format!("start {description}"), error))?;
+        .map_err(|error| {
+            CommandError::new(&format!("start {description}"), Failure::Spawn(error))
+        })?;
     let mut pipes = CapturedPipes::default();
     let status = collect_output(
         &mut child,
@@ -334,6 +341,23 @@ pub fn run_bounded(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distinguishes_missing_executable_from_command_failure() {
+        let missing = run_bounded(
+            Command::new("/nonexistent/rsle-test-command"),
+            Duration::from_secs(1),
+            1024,
+            "test",
+        )
+        .expect_err("missing");
+        assert!(missing.spawn_not_found());
+        let mut command = Command::new("sh");
+        let _args = command.args(["-c", "echo 'not found' >&2; exit 127"]);
+        let failed = run_bounded(command, Duration::from_secs(1), 1024, "test").expect_err("exit");
+        assert!(!failed.spawn_not_found());
+        assert_eq!(failed.exit_code(), Some(127));
+    }
 
     #[test]
     fn output_retains_stdout_and_exit_status() {

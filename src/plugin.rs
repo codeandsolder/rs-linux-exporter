@@ -1,6 +1,5 @@
 use prometheus::proto::{Counter, Gauge, LabelPair, Metric, MetricFamily, MetricType, Untyped};
 use rustix::fs::{FlockOperation, Mode, OFlags, flock, open};
-use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType, connect, socket_with};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -543,16 +542,7 @@ fn check_stale_socket(path: &Path, metadata: &fs::Metadata) -> Result<(), String
             path.display()
         ));
     }
-    let probe = socket_with(
-        AddressFamily::UNIX,
-        SocketType::STREAM,
-        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
-        None,
-    )
-    .map_err(|error| format!("create plugin socket probe: {error}"))?;
-    let address = SocketAddrUnix::new(path)
-        .map_err(|error| format!("invalid plugin socket address {}: {error}", path.display()))?;
-    match connect(&probe, &address) {
+    match crate::unix_socket::probe(path) {
         Err(rustix::io::Errno::CONNREFUSED) => {
             // Only remove the same inode we inspected. The parent-directory
             // ownership and lifetime lock prevent other exporter instances
@@ -701,17 +691,7 @@ mod tests {
     fn full_unix_listener_backlog_does_not_block_or_remove_the_socket() {
         let dir = tempfile::tempdir().expect("temporary directory");
         let path = dir.path().join("plugins.sock");
-        let listener = socket_with(
-            AddressFamily::UNIX,
-            SocketType::STREAM,
-            SocketFlags::CLOEXEC,
-            None,
-        )
-        .expect("listener");
-        let address = SocketAddrUnix::new(&path).expect("address");
-        rustix::net::bind(&listener, &address).expect("bind");
-        rustix::net::listen(&listener, 0).expect("zero backlog");
-        let peer = UnixStream::connect(&path).expect("fill backlog");
+        let (listener, peer) = crate::unix_socket::saturated_listener(&path);
         assert!(prepare_socket(&path).is_err());
         assert!(
             fs::symlink_metadata(&path)

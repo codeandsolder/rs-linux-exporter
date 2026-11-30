@@ -50,7 +50,7 @@ and the software reliable.
 | `softnet` | Network soft interrupt statistics |
 | `conntrack` | Connection tracking statistics |
 | `filesystems` | Filesystem usage statistics with bounded per-mount collection and sample freshness |
-| `hwmon` | Hardware sensors from Linux hwmon (temperature, fan, voltage, power, current, frequency, alarms and thresholds) |
+| `hwmon` | Hardware sensors from Linux hwmon (temperature, fan, voltage, power, current, frequency, alarms and thresholds) (canonical chip path and kernel channel identity) |
 | `wireless` | Wireless link quality, RSSI/noise, discard counters and missed beacons from `/proc/net/wireless` |
 | `amdgpu` | AMDGPU engine busy ratio, VRAM/GTT usage, performance level and active DPM clocks from DRM sysfs |
 | `thermal` | Thermal zones and cooling devices |
@@ -65,7 +65,7 @@ and the software reliable.
 | `ipmi` | Cached IPMI analog sensor readings via /dev/ipmi0, with freshness and refresh health |
 | `mdraid` | Linux software RAID (md) array status |
 | `netdev_sysfs` | Network interface link state, speed, and duplex from sysfs |
-| `zfs` | OpenZFS ARC statistics plus pool/vdev health, capacity, error, I/O and bandwidth state |
+| `zfs` | OpenZFS ARC statistics plus background pool/vdev health, capacity, error, I/O and bandwidth state (vdev labels are stable GUIDs) |
 
 ## Kernel Modules for Hardware Monitoring
 
@@ -192,10 +192,12 @@ cgroup_max_units = 256
 # PIDs/state, I/O, and cumulative PSI totals.
 cgroup_detailed_metrics = false
 
-# sccache collector. The exporter first verifies the supervised daemon is already
-# reachable, then reads the supported JSON stats CLI. Monitoring never starts a
-# missing daemon. Set sccache_server_uds for a managed Unix socket; when present it
-# takes precedence over the loopback TCP port.
+# sccache collector. A single background worker verifies the supervised daemon
+# is reachable and reads the supported JSON stats CLI. Failed refreshes retain
+# the previous counters; background_collector_refresh_success and
+# background_collector_last_success_timestamp_seconds distinguish stale values. The default stats-only mode does not start a daemon.
+# Set sccache_server_uds for a managed Unix socket; when present it takes
+# precedence over the loopback TCP port.
 sccache_binary = "sccache"
 # sccache_server_uds = "/run/sccache/sccache.sock"
 sccache_server_port = 4226
