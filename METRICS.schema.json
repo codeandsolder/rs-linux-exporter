@@ -2811,6 +2811,28 @@
       ]
     },
     {
+      "name": "filesystem_stat_success",
+      "group": "filesystems",
+      "type": "GaugeVec",
+      "description": "Whether filesystem statistics were collected",
+      "labels": [
+        "mountpoint",
+        "device",
+        "fstype"
+      ]
+    },
+    {
+      "name": "filesystem_stat_timestamp_seconds",
+      "group": "filesystems",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the filesystem statistics sample",
+      "labels": [
+        "mountpoint",
+        "device",
+        "fstype"
+      ]
+    },
+    {
       "name": "hwmon_temperature_celsius",
       "group": "hwmon",
       "type": "GaugeVec",
@@ -3641,7 +3663,9 @@
         "filesystem_used_bytes",
         "filesystem_files",
         "filesystem_files_free",
-        "filesystem_files_used"
+        "filesystem_files_used",
+        "filesystem_stat_success",
+        "filesystem_stat_timestamp_seconds"
       ]
     },
     {
