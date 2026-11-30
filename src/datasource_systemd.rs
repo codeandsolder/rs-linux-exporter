@@ -2,12 +2,15 @@ use crate::collection::CollectionReport;
 use crate::config::AppConfig;
 use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
 use crate::runtime::debug_enabled;
-use futures_util::stream::{self, StreamExt};
+use futures_util::stream::{self, Stream, StreamExt};
 use prometheus::{CounterVec, Gauge, GaugeVec};
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::OnceLock;
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::time::{Instant, timeout_at};
 use zbus_systemd::systemd1::{
     ManagerProxy, MountProxy, ServiceProxy, SocketProxy, TimerProxy, UnitProxy,
 };
@@ -55,7 +58,7 @@ struct Snapshot {
 #[derive(Debug, Default)]
 struct ServiceStatus {
     name: String,
-    restarts: u64,
+    restarts: Option<u64>,
     service_type: Option<String>,
 }
 
@@ -76,15 +79,15 @@ struct ServiceRuntime {
 #[derive(Debug, Default)]
 struct TimerDetails {
     name: String,
-    last_trigger_seconds: f64,
+    last_trigger_seconds: Option<f64>,
 }
 
 #[derive(Debug, Default)]
 struct SocketDetails {
     name: String,
-    accepted: u64,
-    current: u64,
-    refused: u64,
+    accepted: Option<u64>,
+    current: Option<u64>,
+    refused: Option<u64>,
 }
 
 struct SystemdMetrics {
@@ -253,9 +256,11 @@ impl SystemdMetrics {
         }
 
         for status in &snapshot.services {
-            self.service_restarts
-                .with_label_values(&[&status.name])
-                .inc_by(prometheus_u64(status.restarts));
+            if let Some(value) = status.restarts {
+                self.service_restarts
+                    .with_label_values(&[&status.name])
+                    .inc_by(prometheus_u64(value));
+            }
         }
         for detail in &snapshot.service_runtime {
             if let Some(value) = detail.start_time_seconds {
@@ -275,20 +280,28 @@ impl SystemdMetrics {
             }
         }
         for detail in &snapshot.timers {
-            self.timer_last_trigger_seconds
-                .with_label_values(&[&detail.name])
-                .set(detail.last_trigger_seconds);
+            if let Some(value) = detail.last_trigger_seconds {
+                self.timer_last_trigger_seconds
+                    .with_label_values(&[&detail.name])
+                    .set(value);
+            }
         }
         for detail in &snapshot.sockets {
-            self.socket_accepted_connections
-                .with_label_values(&[&detail.name])
-                .inc_by(prometheus_u64(detail.accepted));
-            self.socket_current_connections
-                .with_label_values(&[&detail.name])
-                .set(prometheus_u64(detail.current));
-            self.socket_refused_connections
-                .with_label_values(&[&detail.name])
-                .inc_by(prometheus_u64(detail.refused));
+            if let Some(value) = detail.accepted {
+                self.socket_accepted_connections
+                    .with_label_values(&[&detail.name])
+                    .inc_by(prometheus_u64(value));
+            }
+            if let Some(value) = detail.current {
+                self.socket_current_connections
+                    .with_label_values(&[&detail.name])
+                    .set(prometheus_u64(value));
+            }
+            if let Some(value) = detail.refused {
+                self.socket_refused_connections
+                    .with_label_values(&[&detail.name])
+                    .inc_by(prometheus_u64(value));
+            }
         }
     }
 }
@@ -360,11 +373,41 @@ fn filter_units(
 }
 
 fn optional_property_error(error: &zbus::Error) -> bool {
-    let message = error.to_string();
-    message.contains("UnknownObject")
-        || message.contains("UnknownInterface")
-        || message.contains("UnknownProperty")
-        || message.contains("NoSuchUnit")
+    match error {
+        zbus::Error::FDO(error) => matches!(
+            error.as_ref(),
+            zbus::fdo::Error::UnknownObject(_)
+                | zbus::fdo::Error::UnknownInterface(_)
+                | zbus::fdo::Error::UnknownProperty(_)
+        ),
+        zbus::Error::MethodError(name, _, _) => matches!(
+            name.as_str(),
+            "org.freedesktop.systemd1.NoSuchUnit"
+                | "org.freedesktop.DBus.Error.UnknownObject"
+                | "org.freedesktop.DBus.Error.UnknownInterface"
+                | "org.freedesktop.DBus.Error.UnknownProperty"
+        ),
+        _ => false,
+    }
+}
+
+fn read_property<T>(
+    result: Result<T, zbus::Error>,
+    report: &mut CollectionReport,
+    unit: &str,
+    property: &str,
+) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(error) if optional_property_error(&error) => None,
+        Err(error) => {
+            report.record_error();
+            if debug_enabled() {
+                eprintln!("systemd: property collection failed: {unit}.{property}: {error}");
+            }
+            None
+        }
+    }
 }
 
 async fn service_proxy<'a>(
@@ -381,82 +424,135 @@ async fn service_proxy<'a>(
 async fn build_service_status(
     conn: Connection,
     unit: UnitInfo,
-) -> Result<ServiceStatus, zbus::Error> {
+) -> Result<(ServiceStatus, CollectionReport), zbus::Error> {
     let proxy = service_proxy(&conn, &unit).await?;
-    Ok(ServiceStatus {
-        name: unit.name,
-        restarts: u64::from(proxy.n_restarts().await?),
-        service_type: proxy.type_property().await.ok(),
-    })
+    let mut report = CollectionReport::success();
+    let (restarts, service_type) = tokio::join!(proxy.n_restarts(), proxy.type_property());
+    let restarts = read_property(restarts, &mut report, &unit.name, "NRestarts").map(u64::from);
+    let service_type = read_property(service_type, &mut report, &unit.name, "Type");
+    Ok((
+        ServiceStatus {
+            name: unit.name,
+            restarts,
+            service_type,
+        },
+        report,
+    ))
 }
 
-async fn build_mount_status(conn: Connection, unit: UnitInfo) -> Result<MountStatus, zbus::Error> {
+async fn build_mount_status(
+    conn: Connection,
+    unit: UnitInfo,
+) -> Result<(MountStatus, CollectionReport), zbus::Error> {
     let proxy = MountProxy::builder(&conn)
         .path(unit.path.clone())
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
-    Ok(MountStatus {
-        name: unit.name,
-        mount_type: proxy.type_property().await.ok(),
-    })
+    let mut report = CollectionReport::success();
+    let mount_type = read_property(proxy.type_property().await, &mut report, &unit.name, "Type");
+    Ok((
+        MountStatus {
+            name: unit.name,
+            mount_type,
+        },
+        report,
+    ))
 }
 
 async fn build_service_runtime(
     conn: Connection,
     unit: UnitInfo,
-) -> Result<ServiceRuntime, zbus::Error> {
+) -> Result<(ServiceRuntime, CollectionReport), zbus::Error> {
     let proxy = service_proxy(&conn, &unit).await?;
     let base = UnitProxy::builder(&conn)
         .path(unit.path.clone())
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
-    Ok(ServiceRuntime {
-        name: unit.name,
-        start_time_seconds: usec_to_seconds(base.active_enter_timestamp().await?),
-        tasks_current: known_u64(proxy.tasks_current().await?),
-        tasks_max: known_u64(proxy.tasks_max().await?),
-    })
+    let mut report = CollectionReport::success();
+    let (start, current, max) = tokio::join!(
+        base.active_enter_timestamp(),
+        proxy.tasks_current(),
+        proxy.tasks_max(),
+    );
+    let start_time_seconds = read_property(start, &mut report, &unit.name, "ActiveEnterTimestamp")
+        .and_then(usec_to_seconds);
+    let tasks_current =
+        read_property(current, &mut report, &unit.name, "TasksCurrent").and_then(known_u64);
+    let tasks_max = read_property(max, &mut report, &unit.name, "TasksMax").and_then(known_u64);
+    Ok((
+        ServiceRuntime {
+            name: unit.name,
+            start_time_seconds,
+            tasks_current,
+            tasks_max,
+        },
+        report,
+    ))
 }
 
-async fn build_timer_detail(conn: Connection, unit: UnitInfo) -> Result<TimerDetails, zbus::Error> {
+async fn build_timer_detail(
+    conn: Connection,
+    unit: UnitInfo,
+) -> Result<(TimerDetails, CollectionReport), zbus::Error> {
     let proxy = TimerProxy::builder(&conn)
         .path(unit.path.clone())
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
-    Ok(TimerDetails {
-        name: unit.name,
-        last_trigger_seconds: usec_to_seconds(proxy.last_trigger_u_sec().await?).unwrap_or(0.0),
-    })
+    let mut report = CollectionReport::success();
+    let last_trigger_seconds = read_property(
+        proxy.last_trigger_u_sec().await,
+        &mut report,
+        &unit.name,
+        "LastTriggerUSec",
+    )
+    .and_then(usec_to_seconds);
+    Ok((
+        TimerDetails {
+            name: unit.name,
+            last_trigger_seconds,
+        },
+        report,
+    ))
 }
 
 async fn build_socket_detail(
     conn: Connection,
     unit: UnitInfo,
-) -> Result<SocketDetails, zbus::Error> {
+) -> Result<(SocketDetails, CollectionReport), zbus::Error> {
     let proxy = SocketProxy::builder(&conn)
         .path(unit.path.clone())
         .cache_properties(CacheProperties::No)
         .build()
         .await?;
-    Ok(SocketDetails {
-        name: unit.name,
-        accepted: u64::from(proxy.n_accepted().await?),
-        current: u64::from(proxy.n_connections().await?),
-        refused: u64::from(proxy.n_refused().await?),
-    })
+    let mut report = CollectionReport::success();
+    let (accepted, current, refused) =
+        tokio::join!(proxy.n_accepted(), proxy.n_connections(), proxy.n_refused(),);
+    let accepted = read_property(accepted, &mut report, &unit.name, "NAccepted").map(u64::from);
+    let current = read_property(current, &mut report, &unit.name, "NConnections").map(u64::from);
+    let refused = read_property(refused, &mut report, &unit.name, "NRefused").map(u64::from);
+    Ok((
+        SocketDetails {
+            name: unit.name,
+            accepted,
+            current,
+            refused,
+        },
+        report,
+    ))
 }
 
 async fn parallel_collect<T, F, Fut>(
     conn: &Connection,
     units: &[UnitInfo],
     collect: F,
+    deadline: Instant,
 ) -> (Vec<T>, CollectionReport)
 where
     F: Fn(Connection, UnitInfo) -> Fut + Copy,
-    Fut: Future<Output = Result<T, zbus::Error>>,
+    Fut: Future<Output = Result<(T, CollectionReport), zbus::Error>>,
 {
     if units.is_empty() {
         return (Vec::new(), CollectionReport::success());
@@ -470,21 +566,39 @@ where
             (name, collect(conn, unit).await)
         }
     }))
-    .buffer_unordered(workers)
-    .collect::<Vec<_>>()
-    .await;
+    .buffer_unordered(workers);
 
-    let mut output = Vec::with_capacity(outcomes.len());
+    collect_outcomes(outcomes, units.len(), deadline).await
+}
+
+async fn collect_outcomes<T>(
+    outcomes: impl Stream<Item = (String, Result<(T, CollectionReport), zbus::Error>)>,
+    expected: usize,
+    deadline: Instant,
+) -> (Vec<T>, CollectionReport) {
+    let mut outcomes = std::pin::pin!(outcomes);
+    let mut output = Vec::with_capacity(expected);
     let mut report = CollectionReport::success();
-    for (name, outcome) in outcomes {
-        match outcome {
-            Ok(value) => output.push(value),
-            Err(error) if optional_property_error(&error) => {}
-            Err(error) => {
+    for _ in 0..expected {
+        if Instant::now() >= deadline {
+            report.record_error();
+            break;
+        }
+        match timeout_at(deadline, outcomes.next()).await {
+            Ok(Some((_, Ok((value, result_report))))) => {
+                output.push(value);
+                report.merge(result_report);
+            }
+            Ok(Some((_, Err(error)))) if optional_property_error(&error) => {}
+            Ok(Some((name, Err(error)))) => {
                 report.record_error();
                 if debug_enabled() {
                     eprintln!("systemd: property collection failed: {name}: {error}");
                 }
+            }
+            Ok(None) | Err(_) => {
+                report.record_error();
+                break;
             }
         }
     }
@@ -520,10 +634,12 @@ async fn collect_unit_types(
     conn: &Connection,
     units: &mut [UnitInfo],
     groups: &UnitGroups,
+    deadline: Instant,
 ) -> (Vec<ServiceStatus>, CollectionReport) {
     let (services, mut report) =
-        parallel_collect(conn, &groups.services, build_service_status).await;
-    let (mounts, mount_report) = parallel_collect(conn, &groups.mounts, build_mount_status).await;
+        parallel_collect(conn, &groups.services, build_service_status, deadline).await;
+    let (mounts, mount_report) =
+        parallel_collect(conn, &groups.mounts, build_mount_status, deadline).await;
     report.merge(mount_report);
 
     let mut state_types = services
@@ -549,14 +665,14 @@ async fn collect_unit_types(
     (services, report)
 }
 
-async fn collect_snapshot_async(
-    config: &AppConfig,
-) -> Result<(Snapshot, CollectionReport), String> {
+async fn collect_base(config: &AppConfig) -> Result<(Connection, Snapshot), String> {
     let include = compile_filter(&config.systemd_unit_include)
         .map_err(|error| format!("invalid systemd include regex: {error}"))?;
     let exclude = compile_filter(&config.systemd_unit_exclude)
         .map_err(|error| format!("invalid systemd exclude regex: {error}"))?;
-    let conn = Connection::system()
+    let conn = zbus::connection::Builder::system()
+        .method_timeout(Duration::from_millis(config.systemd_timeout_ms.min(250)))
+        .build()
         .await
         .map_err(|error| format!("connect system bus: {error}"))?;
     let manager = ManagerProxy::builder(&conn)
@@ -581,47 +697,56 @@ async fn collect_snapshot_async(
         .list_units()
         .await
         .map_err(|error| format!("ListUnits: {error}"))?;
-    let mut units = filter_units(raw, &include, &exclude, config.systemd_max_units)?;
+    let units = filter_units(raw, &include, &exclude, config.systemd_max_units)?;
+    drop(manager);
+    Ok((
+        conn,
+        Snapshot {
+            version,
+            virtualization,
+            system_state,
+            units,
+            ..Snapshot::default()
+        },
+    ))
+}
 
-    let groups = UnitGroups::from_units(&units);
-    let (services, mut report) = collect_unit_types(&conn, &mut units, &groups).await;
+async fn collect_snapshot_async(
+    config: &AppConfig,
+) -> Result<(Snapshot, CollectionReport), String> {
+    let deadline = Instant::now() + Duration::from_millis(config.systemd_timeout_ms);
+    let (conn, mut snapshot) = timeout_at(deadline, collect_base(config))
+        .await
+        .map_err(|_| "systemd base collection deadline exceeded".to_owned())??;
+    let units = &mut snapshot.units;
+    let groups = UnitGroups::from_units(units);
+    let (services, mut report) = collect_unit_types(&conn, units, &groups, deadline).await;
 
-    let (timers, timer_report) = parallel_collect(&conn, &groups.timers, build_timer_detail).await;
+    let (timers, timer_report) =
+        parallel_collect(&conn, &groups.timers, build_timer_detail, deadline).await;
     let (sockets, socket_report) =
-        parallel_collect(&conn, &groups.sockets, build_socket_detail).await;
+        parallel_collect(&conn, &groups.sockets, build_socket_detail, deadline).await;
     report.merge(timer_report);
     report.merge(socket_report);
 
     let service_runtime = if config.systemd_detailed_metrics {
         let (details, detail_report) =
-            parallel_collect(&conn, &groups.services, build_service_runtime).await;
+            parallel_collect(&conn, &groups.services, build_service_runtime, deadline).await;
         report.merge(detail_report);
         details
     } else {
         Vec::new()
     };
 
-    Ok((
-        Snapshot {
-            version,
-            virtualization,
-            system_state,
-            units,
-            services,
-            service_runtime,
-            timers,
-            sockets,
-        },
-        report,
-    ))
+    snapshot.services = services;
+    snapshot.service_runtime = service_runtime;
+    snapshot.timers = timers;
+    snapshot.sockets = sockets;
+    Ok((snapshot, report))
 }
 
-fn collect_snapshot(config: &AppConfig) -> Result<(Snapshot, CollectionReport), String> {
-    zbus::block_on(collect_snapshot_async(config))
-}
-
-pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    match collect_snapshot(config) {
+pub fn update_metrics(config: &AppConfig, runtime: &Handle) -> CollectionReport {
+    match runtime.block_on(collect_snapshot_async(config)) {
         Ok((snapshot, report)) => {
             metrics().apply(&snapshot);
             report
@@ -657,6 +782,53 @@ mod tests {
             String::new(),
             OwnedObjectPath::try_from("/").unwrap(),
         )
+    }
+
+    #[test]
+    fn optional_property_errors_require_a_typed_error_name() {
+        use super::{read_property, zbus};
+        let mut report = crate::collection::CollectionReport::success();
+        let missing = zbus::Error::FDO(Box::new(zbus::fdo::Error::UnknownProperty(
+            "missing".to_owned(),
+        )));
+        assert_eq!(
+            read_property::<u32>(Err(missing), &mut report, "unit", "property"),
+            None
+        );
+        assert!(report.is_success());
+        let failure =
+            zbus::Error::Failure("UnknownProperty mentioned in unrelated failure".to_owned());
+        assert_eq!(
+            read_property::<u32>(Err(failure), &mut report, "unit", "property"),
+            None
+        );
+        assert_eq!(report.error_count(), 1);
+        assert_eq!(
+            read_property(Ok(7), &mut report, "unit", "property"),
+            Some(7)
+        );
+        assert_eq!(report.error_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn detail_deadline_keeps_completed_results_and_marks_missing_work() {
+        use super::{CollectionReport, Duration, Instant, collect_outcomes};
+        use futures_util::stream::{self, StreamExt};
+        let completed = stream::iter([
+            ("ready".to_owned(), Ok((7, CollectionReport::success()))),
+            ("partial".to_owned(), Ok((8, CollectionReport::error()))),
+        ]);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let (values, report) =
+            collect_outcomes(completed.chain(stream::pending()), 3, deadline).await;
+        assert_eq!(values, vec![7, 8]);
+        assert_eq!(report.error_count(), 2);
+
+        let complete = stream::iter([("ready".to_owned(), Ok((9, CollectionReport::success())))]);
+        let (values, report) =
+            collect_outcomes(complete, 1, Instant::now() + Duration::from_secs(1)).await;
+        assert_eq!(values, vec![9]);
+        assert!(report.is_success());
     }
 
     #[test]

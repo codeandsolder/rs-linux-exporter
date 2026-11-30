@@ -130,6 +130,7 @@ pub enum ConfigError {
     InvalidSystemdUnitInclude(String),
     InvalidSystemdUnitExclude(String),
     InvalidSystemdMaxUnits,
+    InvalidSystemdTimeout,
     InvalidTailscaleInterval,
     InvalidTailscaleTimeout,
     InvalidTailscalePingTimeout,
@@ -171,6 +172,7 @@ impl ConfigError {
                 "sccache_server_port must be greater than zero when sccache_server_uds is unset",
             ),
             Self::InvalidSystemdMaxUnits => Some("systemd_max_units must be greater than zero"),
+            Self::InvalidSystemdTimeout => Some("systemd_timeout_ms must be between 10 and 60000"),
             Self::InvalidTailscaleInterval => {
                 Some("tailscale_interval_seconds must be between 1 and 3600")
             }
@@ -466,6 +468,7 @@ pub struct AppConfig {
     pub systemd_unit_include: String,
     pub systemd_unit_exclude: String,
     pub systemd_max_units: usize,
+    pub systemd_timeout_ms: u64,
     pub systemd_detailed_metrics: bool,
     pub tailscale_binary: String,
     pub tailscale_interval_seconds: u64,
@@ -532,6 +535,7 @@ impl Default for AppConfig {
             systemd_unit_include: ".+".to_string(),
             systemd_unit_exclude: r".+\.(automount|device|mount|scope|slice)".to_string(),
             systemd_max_units: 512,
+            systemd_timeout_ms: 1000,
             systemd_detailed_metrics: false,
             tailscale_binary: "tailscale".to_string(),
             tailscale_interval_seconds: 30,
@@ -733,6 +737,9 @@ impl AppConfig {
     }
 
     fn validate_systemd_settings(&self) -> Result<(), ConfigError> {
+        if !(10..=60_000).contains(&self.systemd_timeout_ms) {
+            return Err(ConfigError::InvalidSystemdTimeout);
+        }
         if self.systemd_max_units == 0 {
             return Err(ConfigError::InvalidSystemdMaxUnits);
         }
@@ -1131,6 +1138,27 @@ mod tests {
             config.validate_systemd_settings(),
             Err(ConfigError::InvalidSystemdMaxUnits)
         );
+    }
+
+    #[test]
+    fn systemd_deadline_is_bounded() {
+        for timeout in [0, 9, 60_001, u64::MAX] {
+            let config = AppConfig {
+                systemd_timeout_ms: timeout,
+                ..Default::default()
+            };
+            assert_eq!(
+                config.validate_systemd_settings(),
+                Err(ConfigError::InvalidSystemdTimeout)
+            );
+        }
+        for timeout in [10, 1000, 60_000] {
+            let config = AppConfig {
+                systemd_timeout_ms: timeout,
+                ..Default::default()
+            };
+            assert!(config.validate_systemd_settings().is_ok());
+        }
     }
 
     #[test]
