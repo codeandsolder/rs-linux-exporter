@@ -32,7 +32,7 @@ ipmi-rs = { version = "0.6.0", default-features = false, features = ["unix-file"
 subtle = "2.6"
 wait-timeout = "0.2.1"
 futures-util = "0.3.31"
-zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1", "zbus-async-zruntime"] }
+zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1", "zbus-async-tokio"] }
 regex = "1"
 rtime-clock = "0.16.0"
 etc-os-release = { version = "0.2.0", features = ["date"] }

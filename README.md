@@ -208,6 +208,9 @@ sccache_collect_dist_status = false
 systemd_unit_include = ".+"
 systemd_unit_exclude = '.+\.(automount|device|mount|scope|slice)'
 systemd_max_units = 512
+# One deadline for D-Bus connection, ListUnits, and all property reads.
+# If detail collection expires, retain completed values and report failure.
+systemd_timeout_ms = 1000
 
 # Add service start-time and TasksCurrent/TasksMax metrics. Unit state, service
 # restart counts, timers, sockets, system state/version, and virtualization stay

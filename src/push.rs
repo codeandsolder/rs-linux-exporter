@@ -4,11 +4,14 @@ use std::io;
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
-use tokio::sync::oneshot;
+use tokio::{runtime::Handle, sync::oneshot};
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
-pub fn start(config: &'static AppConfig) -> io::Result<Option<oneshot::Receiver<Error>>> {
+pub fn start(
+    config: &'static AppConfig,
+    runtime: Handle,
+) -> io::Result<Option<oneshot::Receiver<Error>>> {
     let Some(url) = config.push_url.as_deref() else {
         return Ok(None);
     };
@@ -37,7 +40,7 @@ pub fn start(config: &'static AppConfig) -> io::Result<Option<oneshot::Receiver<
     let _worker = thread::Builder::new()
         .name("metrics-collect".into())
         .spawn(move || {
-            let error = run_sampler(sender, interval);
+            let error = run_sampler(sender, interval, &runtime);
             let _ = failure_tx.send(error);
         })?;
     Ok(Some(failure_rx))
@@ -56,11 +59,11 @@ fn handle_submission(result: Result<(), Error>) -> Result<(), Error> {
     }
 }
 
-fn run_sampler(client: &Client, interval: Duration) -> Error {
+fn run_sampler(client: &Client, interval: Duration, runtime: &Handle) -> Error {
     let mut next_tick = Instant::now();
     loop {
         next_tick += interval;
-        match crate::collect_fresh_text() {
+        match crate::collect_fresh_text(runtime) {
             Ok(text) => {
                 if let Err(error) = handle_submission(client.submit_prometheus_text(&text)) {
                     return error;
