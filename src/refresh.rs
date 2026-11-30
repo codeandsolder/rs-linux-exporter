@@ -87,7 +87,7 @@ impl<T> RefreshState<T> {
         self.mark_finished_at(now);
     }
 
-    fn mark_finished_at(&mut self, now: Instant) {
+    const fn mark_finished_at(&mut self, now: Instant) {
         self.last_completion = Some(now);
         self.refreshing = false;
     }

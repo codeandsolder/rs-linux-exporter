@@ -244,14 +244,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("Failed to start plugin socket: {error}");
         std::process::exit(78);
     }
-    if let Err(error) = push::start(config) {
+    let push_failure = push::start(config).unwrap_or_else(|error| {
         eprintln!("Failed to start active metrics push worker: {error}");
         std::process::exit(78);
-    }
+    });
     if runtime::debug_enabled() {
         eprintln!("Debug logging enabled.");
     }
-    http_server::serve(bind, tls).await?;
+    let server = http_server::serve(bind, tls);
+    if let Some(failure) = push_failure {
+        tokio::select! {
+            result = server => result?,
+            error = failure => {
+                let error = error.map_err(|_| std::io::Error::other(
+                    "active metrics push sampler stopped unexpectedly"
+                ))?;
+                return Err(error.into());
+            }
+        }
+    } else {
+        server.await?;
+    }
     Ok(())
 }
 

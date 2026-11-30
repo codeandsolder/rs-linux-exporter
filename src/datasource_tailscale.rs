@@ -402,6 +402,7 @@ fn run_tailscale(settings: &Settings, args: &[&str], description: &str) -> Resul
     let mut command = Command::new(&settings.tailscale_binary);
     let _command = command.args(args);
     crate::subprocess::run_bounded(command, settings.timeout, 1024 * 1024, description)
+        .map_err(|error| error.to_string())
 }
 
 fn parse_ping_rtt(output: &str) -> Option<f64> {

@@ -354,6 +354,7 @@ fn run_zpool(args: &[&str], description: &str) -> Result<String, String> {
         2 * 1024 * 1024,
         description,
     )
+    .map_err(|error| error.to_string())
 }
 
 fn parse_pool_list(metrics: &ZpoolMetrics, output: &str) -> Result<(), String> {

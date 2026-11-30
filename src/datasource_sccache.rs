@@ -736,6 +736,7 @@ fn run_sccache(config: &AppConfig, args: &[&str]) -> Result<String, String> {
         crate::subprocess::DEFAULT_MAX_OUTPUT_BYTES,
         "sccache command",
     )
+    .map_err(|error| error.to_string())
 }
 
 fn daemon_reachable(config: &AppConfig) -> Result<(), String> {
