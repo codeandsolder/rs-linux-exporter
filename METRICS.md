@@ -141,6 +141,35 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 |---|---|---|
 | `dmi_info` | GaugeVec | BIOS, board, chassis and product DMI identity |
 
+## smart
+
+| Metric | Type | Description |
+|---|---|---|
+| `smart_device_info` | GaugeVec | SMART device identity. |
+| `smart_status_passed` | GaugeVec | Whether the device SMART health assessment passed. |
+| `smart_temperature_celsius` | GaugeVec | Current SMART-reported device temperature. |
+| `smart_power_on_hours` | GaugeVec | SMART-reported power-on hours. |
+| `smart_power_cycles_total` | GaugeVec | SMART-reported power-cycle count. |
+| `smart_percentage_used` | GaugeVec | NVMe endurance percentage used. |
+| `smart_available_spare_ratio` | GaugeVec | NVMe available spare as a ratio from 0 to 1. |
+| `smart_unsafe_shutdowns_total` | GaugeVec | NVMe unsafe shutdown count. |
+| `smart_media_errors_total` | GaugeVec | NVMe media/data integrity error count. |
+| `smart_attribute_raw` | GaugeVec | Raw ATA SMART attribute value. |
+| `smart_attribute_value` | GaugeVec | Normalized ATA SMART attribute value. |
+| `smart_attribute_worst` | GaugeVec | Worst normalized ATA SMART attribute value. |
+| `smart_attribute_threshold` | GaugeVec | ATA SMART attribute failure threshold. |
+| `smart_attribute_failed` | GaugeVec | Whether an ATA SMART attribute is currently or previously failed. |
+
+## journal
+
+| Metric | Type | Description |
+|---|---|---|
+| `journal_events_total` | CounterVec | Incremental journal events collected at warning priority or higher. |
+| `journal_critical_events_total` | CounterVec | Classified critical operating-system events observed in the journal. |
+| `journal_last_critical_event_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently observed classified critical event. |
+| `journal_remote_syslog_events_total` | CounterVec | Remote syslog events ingested by udp514-journal. |
+| `journal_remote_syslog_last_event_timestamp_seconds` | GaugeVec | Unix timestamp of the most recent remote syslog event by sender. |
+
 ## ntp
 
 | Metric | Type | Description |
@@ -510,6 +539,44 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 ```
 
 ## Metric labels and field catalogs
+
+### smart_device_info labels: `device`, `device_type`, `model`, `serial`, `protocol`
+
+### smart_status_passed labels: `device`, `device_type`
+
+### smart_temperature_celsius labels: `device`, `device_type`
+
+### smart_power_on_hours labels: `device`, `device_type`
+
+### smart_power_cycles_total labels: `device`, `device_type`
+
+### smart_percentage_used labels: `device`, `device_type`
+
+### smart_available_spare_ratio labels: `device`, `device_type`
+
+### smart_unsafe_shutdowns_total labels: `device`, `device_type`
+
+### smart_media_errors_total labels: `device`, `device_type`
+
+### smart_attribute_raw labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_value labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_worst labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_threshold labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_failed labels: `device`, `device_type`, `id`, `name`
+
+### journal_events_total labels: `priority`, `transport`
+
+### journal_critical_events_total labels: `kind`
+
+### journal_last_critical_event_timestamp_seconds labels: `kind`
+
+### journal_remote_syslog_events_total labels: `sender`, `priority`
+
+### journal_remote_syslog_last_event_timestamp_seconds labels: `sender`
 
 ### ntp_tracking_info labels: `reference`, `leap_status`
 

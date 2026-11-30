@@ -598,6 +598,206 @@
       ]
     },
     {
+      "name": "smart_device_info",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "SMART device identity.",
+      "labels": [
+        "device",
+        "device_type",
+        "model",
+        "serial",
+        "protocol"
+      ]
+    },
+    {
+      "name": "smart_status_passed",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Whether the device SMART health assessment passed.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_temperature_celsius",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Current SMART-reported device temperature.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_power_on_hours",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "SMART-reported power-on hours.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_power_cycles_total",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "SMART-reported power-cycle count.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_percentage_used",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe endurance percentage used.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_available_spare_ratio",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe available spare as a ratio from 0 to 1.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_unsafe_shutdowns_total",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe unsafe shutdown count.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_media_errors_total",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "NVMe media/data integrity error count.",
+      "labels": [
+        "device",
+        "device_type"
+      ]
+    },
+    {
+      "name": "smart_attribute_raw",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Raw ATA SMART attribute value.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_value",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Normalized ATA SMART attribute value.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_worst",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Worst normalized ATA SMART attribute value.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_threshold",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "ATA SMART attribute failure threshold.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "smart_attribute_failed",
+      "group": "smart",
+      "type": "GaugeVec",
+      "description": "Whether an ATA SMART attribute is currently or previously failed.",
+      "labels": [
+        "device",
+        "device_type",
+        "id",
+        "name"
+      ]
+    },
+    {
+      "name": "journal_events_total",
+      "group": "journal",
+      "type": "CounterVec",
+      "description": "Incremental journal events collected at warning priority or higher.",
+      "labels": [
+        "priority",
+        "transport"
+      ]
+    },
+    {
+      "name": "journal_critical_events_total",
+      "group": "journal",
+      "type": "CounterVec",
+      "description": "Classified critical operating-system events observed in the journal.",
+      "labels": [
+        "kind"
+      ]
+    },
+    {
+      "name": "journal_last_critical_event_timestamp_seconds",
+      "group": "journal",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recently observed classified critical event.",
+      "labels": [
+        "kind"
+      ]
+    },
+    {
+      "name": "journal_remote_syslog_events_total",
+      "group": "journal",
+      "type": "CounterVec",
+      "description": "Remote syslog events ingested by udp514-journal.",
+      "labels": [
+        "sender",
+        "priority"
+      ]
+    },
+    {
+      "name": "journal_remote_syslog_last_event_timestamp_seconds",
+      "group": "journal",
+      "type": "GaugeVec",
+      "description": "Unix timestamp of the most recent remote syslog event by sender.",
+      "labels": [
+        "sender"
+      ]
+    },
+    {
       "name": "ntp_tracking_info",
       "group": "ntp",
       "type": "GaugeVec",
@@ -3472,6 +3672,35 @@
       "name": "dmi",
       "metrics": [
         "dmi_info"
+      ]
+    },
+    {
+      "name": "smart",
+      "metrics": [
+        "smart_device_info",
+        "smart_status_passed",
+        "smart_temperature_celsius",
+        "smart_power_on_hours",
+        "smart_power_cycles_total",
+        "smart_percentage_used",
+        "smart_available_spare_ratio",
+        "smart_unsafe_shutdowns_total",
+        "smart_media_errors_total",
+        "smart_attribute_raw",
+        "smart_attribute_value",
+        "smart_attribute_worst",
+        "smart_attribute_threshold",
+        "smart_attribute_failed"
+      ]
+    },
+    {
+      "name": "journal",
+      "metrics": [
+        "journal_events_total",
+        "journal_critical_events_total",
+        "journal_last_critical_event_timestamp_seconds",
+        "journal_remote_syslog_events_total",
+        "journal_remote_syslog_last_event_timestamp_seconds"
       ]
     },
     {
