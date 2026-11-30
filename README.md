@@ -49,7 +49,7 @@ and the software reliable.
 | `cpufreq` | CPU frequency per core |
 | `softnet` | Network soft interrupt statistics |
 | `conntrack` | Connection tracking statistics |
-| `filesystems` | Filesystem usage statistics |
+| `filesystems` | Filesystem usage statistics with bounded per-mount collection and sample freshness |
 | `hwmon` | Hardware sensors from Linux hwmon (temperature, fan, voltage, power, current, frequency, alarms and thresholds) |
 | `wireless` | Wireless link quality, RSSI/noise, discard counters and missed beacons from `/proc/net/wireless` |
 | `amdgpu` | AMDGPU engine busy ratio, VRAM/GTT usage, performance level and active DPM clocks from DRM sysfs |
@@ -165,6 +165,10 @@ sudo systemctl restart rs-linux-exporter
 ### Example config.toml
 
 ```toml
+# Filesystem statistics share a 250 ms scrape budget with at most 16
+# outstanding mount operations. Stuck mounts omit usage values and report
+# filesystem_stat_success=0; a delayed completion carries its actual sample
+# timestamp. Uninterruptible operations retain their slot until they return.
 # Ignore loop devices in filesystem metrics
 ignore_loop_devices = true
 
