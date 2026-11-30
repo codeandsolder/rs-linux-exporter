@@ -352,6 +352,8 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `filesystem_files` | GaugeVec | Total inode count |
 | `filesystem_files_free` | GaugeVec | Free inode count |
 | `filesystem_files_used` | GaugeVec | Used inode count |
+| `filesystem_stat_success` | GaugeVec | Whether filesystem statistics were collected |
+| `filesystem_stat_timestamp_seconds` | GaugeVec | Unix timestamp of the filesystem statistics sample |
 
 ## hwmon
 
@@ -1359,6 +1361,8 @@ Common section prefixes include:
 `filesystem_files`: `mountpoint`, `device`, `fstype`
 `filesystem_files_free`: `mountpoint`, `device`, `fstype`
 `filesystem_files_used`: `mountpoint`, `device`, `fstype`
+`filesystem_stat_success`: `mountpoint`, `device`, `fstype`
+`filesystem_stat_timestamp_seconds`: `mountpoint`, `device`, `fstype`
 `ipmi_sensor_reading`: `sensor`, `type`, `unit`
 `mdraid_array_state`: `array`, `state`, `level`
 `mdraid_array_disks`: `array`, `role`
