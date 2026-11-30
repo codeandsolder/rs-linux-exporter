@@ -7,7 +7,7 @@ use crate::collection::CollectionReport;
 use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
 use netlink_bindings::builtin::Nlmsghdr;
 use netlink_bindings::conntrack::{self, ConntrackStatsAttrs, OpGetStatsDump};
-use netlink_bindings::consts::{NETLINK_NETFILTER, NLM_F_REQUEST};
+use netlink_bindings::consts::{NETLINK_NETFILTER, NLM_F_DUMP_INTR, NLM_F_REQUEST};
 use netlink_bindings::traits::{NetlinkRequest, Protocol};
 use prometheus::GaugeVec;
 use rustix::net::netlink::SocketAddrNetlink;
@@ -19,7 +19,7 @@ use rustix::net::{
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // Generic netlink control message types from linux/netlink.h.
 const NLMSG_NOOP: u16 = 1;
@@ -166,14 +166,15 @@ fn open_netlink_socket() -> Result<std::os::fd::OwnedFd, String> {
         Some(netlink::NETFILTER),
     )
     .map_err(|err| format!("failed to create conntrack netlink socket: {err}"))?;
-    set_socket_timeout(&socket, Timeout::Recv, Some(RECV_TIMEOUT))
-        .map_err(|err| format!("failed to set conntrack receive timeout: {err}"))?;
     bind(&socket, &SocketAddrNetlink::new(0, 0))
         .map_err(|err| format!("failed to bind conntrack netlink socket: {err}"))?;
     Ok(socket)
 }
 
 fn decode_stats_payload(payload: &[u8], result: &mut Vec<ConntrackStat>) -> Result<(), String> {
+    if payload.len() < conntrack::Nfgenmsg::len() {
+        return Err("truncated conntrack nfgenmsg header".to_string());
+    }
     let (header, attrs) = OpGetStatsDump::decode_reply(payload);
     for attr in attrs {
         let attr =
@@ -217,6 +218,9 @@ fn decode_packet(
             .ok_or_else(|| "truncated conntrack netlink message".to_string())?;
 
         if header.seq == SEQUENCE {
+            if i32::from(header.flags) & NLM_F_DUMP_INTR != 0 {
+                return Err("conntrack netlink dump interrupted".to_string());
+            }
             match decode_message(header.r#type, payload, response_type, result)? {
                 PacketDisposition::Done => return Ok(PacketDisposition::Done),
                 PacketDisposition::Continue => {}
@@ -246,7 +250,10 @@ fn decode_message(
                 if code != 0 {
                     return Err(format!(
                         "conntrack dump failed: {}",
-                        io::Error::from_raw_os_error(-code)
+                        io::Error::from_raw_os_error(
+                            code.checked_neg()
+                                .ok_or_else(|| "invalid conntrack netlink error code".to_string())?
+                        )
                     ));
                 }
             }
@@ -257,7 +264,10 @@ fn decode_message(
             if code != 0 {
                 return Err(format!(
                     "conntrack request failed: {}",
-                    io::Error::from_raw_os_error(-code)
+                    io::Error::from_raw_os_error(
+                        code.checked_neg()
+                            .ok_or_else(|| "invalid conntrack netlink error code".to_string())?
+                    )
                 ));
             }
             Ok(PacketDisposition::Continue)
@@ -287,21 +297,33 @@ fn collect_stats() -> Result<Vec<ConntrackStat>, String> {
 
     let mut result = Vec::new();
     let mut buffer = [0_u8; RECV_BUFFER_SIZE];
+    let deadline = Instant::now() + RECV_TIMEOUT;
     loop {
-        let (read_len, packet_len, sender) = recvfrom(&socket, &mut buffer, RecvFlags::empty())
-            .map_err(|err| format!("failed to receive conntrack response: {err}"))?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("conntrack netlink dump timed out".to_string());
+        }
+        set_socket_timeout(&socket, Timeout::Recv, Some(remaining))
+            .map_err(|err| format!("failed to set conntrack receive timeout: {err}"))?;
+        // MSG_TRUNC makes Linux report the original datagram length rather
+        // than silently accepting a truncated prefix.
+        let (read_len, packet_len, sender) = match recvfrom(&socket, &mut buffer, RecvFlags::TRUNC)
+        {
+            Ok(packet) => packet,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(err) => return Err(format!("failed to receive conntrack response: {err}")),
+        };
         if packet_len > buffer.len() {
             return Err(format!(
                 "conntrack netlink datagram was truncated: {packet_len} > {}",
                 buffer.len()
             ));
         }
-        if let Some(sender) = sender {
-            let sender = SocketAddrNetlink::try_from(sender)
-                .map_err(|err| format!("unexpected conntrack sender address: {err}"))?;
-            if sender.pid() != 0 {
-                continue;
-            }
+        let sender = sender.ok_or_else(|| "missing conntrack sender address".to_string())?;
+        let sender = SocketAddrNetlink::try_from(sender)
+            .map_err(|err| format!("unexpected conntrack sender address: {err}"))?;
+        if sender.pid() != 0 {
+            continue;
         }
         if matches!(
             decode_packet(&buffer[..read_len], request.response_type, &mut result)?,
@@ -340,8 +362,28 @@ pub fn update_metrics() -> CollectionReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{align_netlink_message, decode_error_code, stat_name_value};
+    use super::*;
     use netlink_bindings::conntrack::ConntrackStatsAttrs;
+
+    #[test]
+    fn rejects_interrupted_netlink_dump() {
+        let header = Nlmsghdr {
+            len: u32::try_from(Nlmsghdr::len()).expect("header length"),
+            r#type: NLMSG_DONE,
+            flags: u16::try_from(NLM_F_DUMP_INTR).expect("dump flag"),
+            seq: SEQUENCE,
+            pid: 0,
+        };
+        let mut stats = Vec::new();
+        assert!(decode_packet(header.as_slice(), 260, &mut stats).is_err());
+    }
+
+    #[test]
+    fn rejects_short_stats_header_and_unrepresentable_error() {
+        let mut stats = Vec::new();
+        assert!(decode_stats_payload(&[0, 0, 0], &mut stats).is_err());
+        assert!(decode_message(NLMSG_ERROR, &i32::MIN.to_ne_bytes(), 260, &mut stats).is_err());
+    }
 
     #[test]
     fn stat_mapping_preserves_exported_metric_names() {
