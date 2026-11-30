@@ -150,8 +150,7 @@ syscalls are blocked rather than using a broad syscall allowlist.
 When configuring a spool or plugin socket outside these directories, create its
 parent directory and add a systemd drop-in with `ReadWritePaths=/absolute/path`.
 For a plugin publisher running outside the service, arrange a shared group via
-`Group=` (the socket is mode 0660). If intentionally using a socket in the host's
-`/tmp`, set `PrivateTmp=no` in a drop-in. Restart the service after changing the
+`Group=` (the socket is mode 0660). The socket parent directory must be owned by the exporter and not writable by other users; use a private subdirectory rather than a shared temporary directory. If intentionally using a subdirectory of the host's `/tmp`, set `PrivateTmp=no` in a drop-in. Restart the service after changing the
 unit or configuration. Hosts without NVMe SMART can remove `CAP_SYS_ADMIN` from
 an overridden capability list; only drop other capabilities after disabling or
 validating the corresponding collectors.
@@ -349,7 +348,7 @@ idempotent enough without sender-side transactional state.
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "plugin": "searxrs2",
   "ttl_seconds": 15,
   "metrics": [
@@ -365,7 +364,7 @@ idempotent enough without sender-side transactional state.
 }
 ```
 
-Metric families are exported as `<plugin>_<name>` (for example `searxrs2_requests_total`). Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family (the JSON exposition keys `_name_` and `_value_` are reserved), and stale snapshots disappear after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible so missing publishers are observable.
+Metric families use the reserved, collision-free namespace `plugin_metric_<plugin-length>_<plugin>_<name>` (for example `plugin_metric_8_searxrs2_requests_total`). The length is the ASCII plugin-name byte count. Protocol version 2 is required. Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family (the JSON exposition keys `_name_` and `_value_` are reserved), and stale snapshot payloads are discarded after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible for up to one hour after expiry (or until an expired slot is reclaimed for a new publisher). Only 64 publishers may be active; an expired publisher cannot permanently exhaust admission.
 
 This is intentionally not shared-memory IPC: metric snapshots are tiny and infrequent, while Unix sockets give a simpler failure and permission model. Plugins never execute on the Prometheus scrape path.
 
