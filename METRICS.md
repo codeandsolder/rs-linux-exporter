@@ -141,6 +141,35 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 |---|---|---|
 | `dmi_info` | GaugeVec | BIOS, board, chassis and product DMI identity |
 
+## smart
+
+| Metric | Type | Description |
+|---|---|---|
+| `smart_device_info` | GaugeVec | SMART device identity. |
+| `smart_status_passed` | GaugeVec | Whether the device SMART health assessment passed. |
+| `smart_temperature_celsius` | GaugeVec | Current SMART-reported device temperature. |
+| `smart_power_on_hours` | GaugeVec | SMART-reported power-on hours. |
+| `smart_power_cycles_total` | GaugeVec | SMART-reported power-cycle count. |
+| `smart_percentage_used` | GaugeVec | NVMe endurance percentage used. |
+| `smart_available_spare_ratio` | GaugeVec | NVMe available spare as a ratio from 0 to 1. |
+| `smart_unsafe_shutdowns_total` | GaugeVec | NVMe unsafe shutdown count. |
+| `smart_media_errors_total` | GaugeVec | NVMe media/data integrity error count. |
+| `smart_attribute_raw` | GaugeVec | Raw ATA SMART attribute value. |
+| `smart_attribute_value` | GaugeVec | Normalized ATA SMART attribute value. |
+| `smart_attribute_worst` | GaugeVec | Worst normalized ATA SMART attribute value. |
+| `smart_attribute_threshold` | GaugeVec | ATA SMART attribute failure threshold. |
+| `smart_attribute_failed` | GaugeVec | Whether an ATA SMART attribute is currently or previously failed. |
+
+## journal
+
+| Metric | Type | Description |
+|---|---|---|
+| `journal_events_total` | CounterVec | Incremental journal events collected at warning priority or higher. |
+| `journal_critical_events_total` | CounterVec | Classified critical operating-system events observed in the journal. |
+| `journal_last_critical_event_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently observed classified critical event. |
+| `journal_remote_syslog_events_total` | CounterVec | Remote syslog events ingested by udp514-journal. |
+| `journal_remote_syslog_last_event_timestamp_seconds` | GaugeVec | Unix timestamp of the most recent remote syslog event by sender. |
+
 ## ntp
 
 | Metric | Type | Description |
@@ -325,7 +354,6 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | Metric | Type | Description |
 |---|---|---|
 | `conntrack` | GaugeVec | Per-CPU conntrack counters via netlink |
-| `conntrack` labels | `cpu`, `field` | `field` contains per-CPU counters such as `found`, `invalid`, `insert`, `insert_failed`, `drop`, `early_drop`, `error`, `search_restart`, `clash_resolve`, `chain_toolong` |
 
 ## edac
 
@@ -365,6 +393,9 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `hwmon_voltage_volts` | GaugeVec | Hardware monitor voltage reading in Volts |
 | `hwmon_power_watts` | GaugeVec | Hardware monitor power reading in Watts |
 | `hwmon_current_amps` | GaugeVec | Hardware monitor current reading in Amps |
+| `hwmon_frequency_hertz` | GaugeVec | Hardware monitor frequency sensor reading in Hertz |
+| `hwmon_temperature_threshold_celsius` | GaugeVec | Hardware monitor temperature threshold in Celsius |
+| `hwmon_alarm` | GaugeVec | Hardware monitor alarm state (1 = asserted) |
 
 ## ipmi
 
@@ -423,6 +454,8 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `power_supply_energy_wh` | GaugeVec | Battery energy in Watt-hours |
 | `power_supply_charge_ah` | GaugeVec | Battery charge in Amp-hours |
 | `power_supply_temperature_celsius` | GaugeVec | Power supply temperature in Celsius |
+| `power_supply_cycle_count` | GaugeVec | Battery charge/discharge cycle count when reported by the kernel |
+| `power_supply_charge_limit_percent` | GaugeVec | Configured battery charge ceiling when exposed by power_supply sysfs |
 
 ## pressure
 
@@ -450,6 +483,14 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `zfs_arc_memory_available_bytes` | Gauge | Memory available to the ARC according to OpenZFS (can be negative) |
 | `zfs_arc_accesses_total` | CounterVec | Cumulative ARC/L2ARC hit/miss access counters |
 | `zfs_arc_hit_ratio` | GaugeVec | ARC or L2ARC hit ratio since boot |
+| `zfs_pool_info` | GaugeVec | ZFS pool identity and health state. |
+| `zfs_pool_size_bytes` | GaugeVec | ZFS pool size values in bytes. |
+| `zfs_pool_fragmentation_ratio` | GaugeVec | ZFS pool fragmentation ratio from 0 to 1. |
+| `zfs_pool_capacity_ratio` | GaugeVec | ZFS pool allocated capacity ratio from 0 to 1. |
+| `zfs_pool_iops` | GaugeVec | ZFS pool average operations per second reported by zpool iostat. |
+| `zfs_pool_bandwidth_bytes_per_second` | GaugeVec | ZFS pool average bandwidth reported by zpool iostat. |
+| `zfs_pool_errors` | GaugeVec | Current ZFS pool read/write/checksum error counters. |
+| `zfs_vdev_errors` | GaugeVec | Current ZFS vdev read/write/checksum error counters. |
 
 ## softnet
 
@@ -467,6 +508,41 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `thermal_cooling_device_max_state` | GaugeVec | Maximum cooling state of the device |
 | `thermal_zone_count` | Gauge | Number of thermal zones |
 | `thermal_cooling_device_count` | Gauge | Number of cooling devices |
+
+## amdgpu
+
+| Metric | Type | Description |
+|---|---|---|
+| `amdgpu_busy_ratio` | GaugeVec | AMDGPU-reported graphics-engine busy ratio from 0 to 1. |
+| `amdgpu_memory_bytes` | GaugeVec | AMDGPU memory allocation state in bytes. |
+| `amdgpu_performance_level_info` | GaugeVec | Current AMDGPU forced performance level. |
+| `amdgpu_dpm_clock_hz` | GaugeVec | Current active AMDGPU DPM clock in hertz. |
+
+## laptop
+
+| Metric | Type | Description |
+|---|---|---|
+| `laptop_lid_closed` | GaugeVec | Laptop lid state (1 = closed, 0 = open). |
+| `laptop_external_display_connected` | Gauge | Whether at least one external DRM display connector is connected. |
+| `laptop_charge_limit_enabled` | GaugeVec | Whether a battery charge-limit backend is enabled. |
+
+## lifecycle
+
+| Metric | Type | Description |
+|---|---|---|
+| `host_boot_id_info` | GaugeVec | Current Linux boot ID. |
+| `rs_linux_exporter_build_info` | GaugeVec | rs-linux-exporter build information. |
+| `host_package_database_timestamp_seconds` | GaugeVec | Modification timestamp of the host package database. |
+
+## wireless
+
+| Metric | Type | Description |
+|---|---|---|
+| `wireless_link_quality` | GaugeVec | Kernel wireless link quality value from /proc/net/wireless. |
+| `wireless_signal_dbm` | GaugeVec | Wireless signal level in dBm. |
+| `wireless_noise_dbm` | GaugeVec | Wireless noise level in dBm when reported by the driver. |
+| `wireless_discarded_packets` | GaugeVec | Kernel cumulative wireless discarded-packet counters. |
+| `wireless_missed_beacons` | GaugeVec | Kernel cumulative missed wireless beacon count. |
 
 ## Metric schema and Grafana tooling
 
@@ -510,6 +586,120 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 ```
 
 ## Metric labels and field catalogs
+
+### amdgpu_busy_ratio labels: `card`
+
+### amdgpu_memory_bytes labels: `card`, `kind`
+
+### amdgpu_performance_level_info labels: `card`, `level`
+
+### amdgpu_dpm_clock_hz labels: `card`, `domain`
+
+### hwmon_frequency_hertz labels: `chip`, `sensor`
+
+### hwmon_temperature_threshold_celsius labels: `chip`, `sensor`, `threshold`
+
+### hwmon_alarm labels: `chip`, `sensor`, `kind`
+
+### laptop_lid_closed labels: `lid`
+
+### laptop_charge_limit_enabled labels: `backend`
+
+### host_boot_id_info labels: `boot_id`
+
+### rs_linux_exporter_build_info labels: `version`
+
+### host_package_database_timestamp_seconds labels: `backend`
+
+### power_supply_cycle_count labels: `name`
+
+### power_supply_charge_limit_percent labels: `name`
+
+### wireless_link_quality labels: `interface`
+
+### wireless_signal_dbm labels: `interface`
+
+### wireless_noise_dbm labels: `interface`
+
+### wireless_discarded_packets labels: `interface`, `reason`
+
+### wireless_missed_beacons labels: `interface`
+
+### zfs_pool_info labels: `pool`, `health`
+
+### zfs_pool_size_bytes labels: `pool`, `kind`
+
+### zfs_pool_fragmentation_ratio labels: `pool`
+
+### zfs_pool_capacity_ratio labels: `pool`
+
+### zfs_pool_iops labels: `pool`, `direction`
+
+### zfs_pool_bandwidth_bytes_per_second labels: `pool`, `direction`
+
+### zfs_pool_errors labels: `pool`, `kind`
+
+### zfs_vdev_errors labels: `pool`, `vdev`, `kind`
+
+### conntrack labels: `cpu`, `field`
+
+### load_average labels: `interval`
+
+### load_processes labels: `kind`
+
+### cpu_seconds_total labels: `cpu`, `mode`
+
+### meminfo labels: `field`
+
+### vmstat labels: `field`
+
+### diskstats labels: `device`, `field`
+
+### netdev labels: `interface`, `field`
+
+### snmp labels: `field`
+
+### netstat labels: `field`
+
+### softnet labels: `cpu`, `field`
+
+### smart_device_info labels: `device`, `device_type`, `model`, `serial`, `protocol`
+
+### smart_status_passed labels: `device`, `device_type`
+
+### smart_temperature_celsius labels: `device`, `device_type`
+
+### smart_power_on_hours labels: `device`, `device_type`
+
+### smart_power_cycles_total labels: `device`, `device_type`
+
+### smart_percentage_used labels: `device`, `device_type`
+
+### smart_available_spare_ratio labels: `device`, `device_type`
+
+### smart_unsafe_shutdowns_total labels: `device`, `device_type`
+
+### smart_media_errors_total labels: `device`, `device_type`
+
+### smart_attribute_raw labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_value labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_worst labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_threshold labels: `device`, `device_type`, `id`, `name`
+
+### smart_attribute_failed labels: `device`, `device_type`, `id`, `name`
+
+### journal_events_total labels: `priority`, `transport`
+
+### journal_critical_events_total labels: `kind`
+
+### journal_last_critical_event_timestamp_seconds labels: `kind`
+
+### journal_remote_syslog_events_total labels: `sender`, `priority`
+
+### journal_remote_syslog_last_event_timestamp_seconds labels: `sender`
 
 ### ntp_tracking_info labels: `reference`, `leap_status`
 
@@ -862,18 +1052,32 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 
 ### procfs (raw metric families)
 
-`load_average` label values:
+`load_average` label values (`interval`):
 
-- `interval`: `1`, `5`, `15`
+- `1`
+- `5`
+- `15`
 
-`load_processes` label values:
+`load_processes` label values (`kind`):
 
-- `kind`: `running`, `total`, `latest_pid`
+- `running`
+- `total`
+- `latest_pid`
 
-`cpu_seconds_total` label values:
+`cpu_seconds_total` label values (`mode`):
 
-- `mode`: `user`, `nice`, `system`, `idle`, `iowait`, `irq`, `softirq`, `steal`, `guest`, `guest_nice`
-- `cpu`: `total`, `cpu0`, `cpu1`, ...
+- `user`
+- `nice`
+- `system`
+- `idle`
+- `iowait`
+- `irq`
+- `softirq`
+- `steal`
+- `guest`
+- `guest_nice`
+
+The `cpu` label is dynamic: `total`, `cpu0`, `cpu1`, etc.
 
 `meminfo` label values (`meminfo` metric `field`):
 
@@ -1132,7 +1336,7 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 - `direct_map_level3_collapses`
 - `nr_unstable`
 
-`diskstats` field values (`field`):
+`diskstats` field values include:
 
 - `reads`
 - `reads_merged`
@@ -1152,7 +1356,7 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 - `flushes`
 - `time_flushing_ms`
 
-`netdev` field values (`field`):
+`netdev` field values include:
 
 - `recv_bytes`
 - `recv_packets`
@@ -1211,7 +1415,7 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 
 `device` values are interface names from the ARP table (`lo`, `eth0`, etc.).
 
-`snmp` field values (`field`):
+`snmp` field values include:
 
 - `ip_forwarding`
 - `ip_default_ttl`
@@ -1331,8 +1535,6 @@ Common section prefixes include:
 ### Remaining family labels (already fixed)
 
 `cpu_frequency_hz`: `cpu`, `source`
-`load_average`: `interval` (`1`, `5`, `15`)
-`load_processes`: `kind` (`running`, `total`, `latest_pid`)
 `netdev_operstate`: `interface`, `state`
 `netdev_carrier`: `interface`
 `netdev_carrier_changes`: `interface`
