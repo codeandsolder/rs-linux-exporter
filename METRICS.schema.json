@@ -2908,27 +2908,6 @@
       ]
     },
     {
-      "name": "ipmi_refresh_in_progress",
-      "group": "ipmi",
-      "type": "Gauge",
-      "description": "Whether the background IPMI worker is currently collecting sensors",
-      "labels": []
-    },
-    {
-      "name": "ipmi_refresh_success",
-      "group": "ipmi",
-      "type": "Gauge",
-      "description": "Whether the most recent IPMI refresh completed without errors",
-      "labels": []
-    },
-    {
-      "name": "ipmi_last_refresh_timestamp_seconds",
-      "group": "ipmi",
-      "type": "Gauge",
-      "description": "Unix timestamp of the last completed IPMI collection",
-      "labels": []
-    },
-    {
       "name": "mdraid_array_state",
       "group": "mdraid",
       "type": "GaugeVec",
@@ -3717,10 +3696,7 @@
     {
       "name": "ipmi",
       "metrics": [
-        "ipmi_sensor_reading",
-        "ipmi_refresh_in_progress",
-        "ipmi_refresh_success",
-        "ipmi_last_refresh_timestamp_seconds"
+        "ipmi_sensor_reading"
       ]
     },
     {

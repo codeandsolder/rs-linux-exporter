@@ -11,7 +11,7 @@ use ipmi_rs::storage::sdr::record::{
     SensorUnits, WithSensorRecordCommon,
 };
 use ipmi_rs::{File, Ipmi, IpmiError, SdrCursor};
-use prometheus::{Gauge, GaugeVec};
+use prometheus::GaugeVec;
 use std::collections::HashSet;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -21,9 +21,6 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct IpmiMetrics {
     sensor_reading: GaugeVec,
-    refresh_in_progress: Gauge,
-    refresh_success: Gauge,
-    last_refresh_timestamp_seconds: Gauge,
 }
 
 impl IpmiMetrics {
@@ -35,37 +32,16 @@ impl IpmiMetrics {
                 &["sensor", "sensor_key", "type", "unit"]
             )
             .or_exit("ipmi_sensor_reading"),
-            refresh_in_progress: prometheus::register_gauge!(
-                "ipmi_refresh_in_progress",
-                "Whether the background IPMI worker is currently collecting sensors"
-            )
-            .or_exit("ipmi_refresh_in_progress"),
-            refresh_success: prometheus::register_gauge!(
-                "ipmi_refresh_success",
-                "Whether the most recent IPMI refresh completed without errors"
-            )
-            .or_exit("ipmi_refresh_success"),
-            last_refresh_timestamp_seconds: prometheus::register_gauge!(
-                "ipmi_last_refresh_timestamp_seconds",
-                "Unix timestamp of the last completed IPMI collection"
-            )
-            .or_exit("ipmi_last_refresh_timestamp_seconds"),
         }
     }
 
-    fn apply(&self, snapshot: Snapshot, refreshed: f64) -> CollectionReport {
+    fn apply(&self, snapshot: Snapshot) -> CollectionReport {
         self.sensor_reading.reset();
         for sample in snapshot.samples {
             self.sensor_reading
                 .with_label_values(&[&sample.name, &sample.key, &sample.kind, &sample.unit])
                 .set(sample.value);
         }
-        self.last_refresh_timestamp_seconds.set(refreshed);
-        self.refresh_success.set(if snapshot.report.is_success() {
-            1.0
-        } else {
-            0.0
-        });
         snapshot.report
     }
 }
@@ -287,7 +263,7 @@ fn collect(timeout: Duration) -> Snapshot {
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
     let metrics = metrics();
     let mut applied = false;
-    let (report, refreshing) = poll_background(
+    let report = poll_background(
         &REFRESH,
         Duration::from_secs(config.ipmi_interval_seconds),
         "ipmi",
@@ -295,19 +271,15 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
             let timeout = Duration::from_millis(config.ipmi_timeout_ms);
             move || Ok(collect(timeout))
         },
-        |snapshot, refreshed| {
+        |snapshot, _| {
             applied = true;
-            metrics.apply(snapshot, refreshed)
+            metrics.apply(snapshot)
         },
     );
-    metrics
-        .refresh_in_progress
-        .set(if refreshing { 1.0 } else { 0.0 });
     if !applied && !report.is_success() {
         // Worker launch/panic errors do not yield a snapshot. Do not retain
         // old measurements as if they were a newly completed refresh.
         metrics.sensor_reading.reset();
-        metrics.refresh_success.set(0.0);
     }
     report
 }

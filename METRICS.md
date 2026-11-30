@@ -371,9 +371,6 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | Metric | Type | Description |
 |---|---|---|
 | `ipmi_sensor_reading` | GaugeVec | IPMI analog sensor reading in the unit indicated by its label |
-| `ipmi_refresh_in_progress` | Gauge | Whether the background IPMI worker is currently collecting sensors |
-| `ipmi_refresh_success` | Gauge | Whether the most recent IPMI refresh completed without errors |
-| `ipmi_last_refresh_timestamp_seconds` | Gauge | Unix timestamp of the last completed IPMI collection |
 
 ## mdraid
 
