@@ -279,6 +279,11 @@ tailscale_external_traceroute = true
 # push_spool_dir = "/var/lib/rs-linux-exporter/spool"
 # push_spool_max_bytes = 10485760
 
+# Background refresh health is exposed uniformly by collector name:
+# background_collector_refresh_in_progress, _success, _timestamp_seconds.
+# Journal reads keep the cursor of the last complete applied entry, including
+# bounded prefixes of interrupted reads; independent streams retry failures.
+
 # Optional push-plugin endpoint. Plugins send bounded TTL snapshots over a Unix
 # stream socket; scrapes only read the last accepted snapshot and never call the
 # plugin synchronously. The socket is created mode 0660.

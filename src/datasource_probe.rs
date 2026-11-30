@@ -46,7 +46,6 @@ struct ProbeMetrics {
     traceroute_hop_rtt_seconds: GaugeVec,
     traceroute_hop_info: GaugeVec,
     last_refresh_timestamp_seconds: GaugeVec,
-    refresh_in_progress: prometheus::Gauge,
 }
 
 impl ProbeMetrics {
@@ -100,11 +99,6 @@ impl ProbeMetrics {
                 &["target"]
             )
             .or_exit("probe_last_refresh_timestamp_seconds"),
-            refresh_in_progress: prometheus::register_gauge!(
-                "probe_refresh_in_progress",
-                "Whether a background network-probe refresh is currently running"
-            )
-            .or_exit("probe_refresh_in_progress"),
         }
     }
 
@@ -220,18 +214,14 @@ fn collect(settings: &ProbeSettings) -> Result<Vec<TargetSnapshot>, String> {
 }
 
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    let (report, refreshing) = poll_background(
+    poll_background(
         &PROBE_CACHE,
         Duration::from_secs(config.probe_interval_seconds),
-        "network probes",
+        "probe",
         || {
             let settings = ProbeSettings::from_config(config);
             move || collect(&settings)
         },
         |snapshot, refreshed| metrics().apply(&snapshot, refreshed),
-    );
-    metrics()
-        .refresh_in_progress
-        .set(if refreshing { 1.0 } else { 0.0 });
-    report
+    )
 }
