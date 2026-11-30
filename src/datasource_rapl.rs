@@ -2,7 +2,7 @@ use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_u64;
 use crate::sysfs::{read_trimmed, read_u64};
-use prometheus::GaugeVec;
+use prometheus::{GaugeVec, Registry};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -13,19 +13,21 @@ struct RaplMetrics {
 }
 
 impl RaplMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            energy_joules: prometheus::register_gauge_vec!(
+            energy_joules: prometheus::register_gauge_vec_with_registry!(
                 "rapl_energy_joules",
                 "Current energy counter in Joules (wraps at max_energy_joules)",
-                &["zone", "name"]
+                &["zone", "name"],
+                registry
             )
             .or_exit("rapl_energy_joules"),
 
-            max_energy_joules: prometheus::register_gauge_vec!(
+            max_energy_joules: prometheus::register_gauge_vec_with_registry!(
                 "rapl_max_energy_joules",
                 "Maximum energy counter range in Joules before wrap",
-                &["zone", "name"]
+                &["zone", "name"],
+                registry
             )
             .or_exit("rapl_max_energy_joules"),
         }
@@ -35,90 +37,73 @@ impl RaplMetrics {
 static RAPL_METRICS: OnceLock<RaplMetrics> = OnceLock::new();
 
 fn metrics() -> &'static RaplMetrics {
-    RAPL_METRICS.get_or_init(RaplMetrics::new)
+    RAPL_METRICS.get_or_init(|| RaplMetrics::new(prometheus::default_registry()))
 }
 
-fn update_rapl_zone(zone_path: &Path, zone_id: &str) {
-    let metrics = metrics();
+fn is_rapl_zone(name: &str) -> bool {
+    let Some((driver, indices)) = name.split_once(':') else {
+        return false;
+    };
+    let rapl_driver = driver == "intel-rapl"
+        || driver.starts_with("intel-rapl-")
+        || driver == "amd-rapl"
+        || driver.starts_with("amd-rapl-");
+    rapl_driver
+        && indices
+            .split(':')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
 
-    // Read zone name (e.g., "package-0", "core", "uncore", "dram")
-    let name = read_trimmed(&zone_path.join("name")).unwrap_or_else(|| "unknown".to_string());
-
-    // Read energy counter in microjoules, convert to joules
-    if let Some(energy_uj) = read_u64(&zone_path.join("energy_uj")) {
-        metrics
-            .energy_joules
-            .with_label_values(&[zone_id, &name])
-            .set(prometheus_u64(energy_uj) / 1_000_000.0);
-    }
-
-    // Read max energy range in microjoules, convert to joules
-    if let Some(max_energy_uj) = read_u64(&zone_path.join("max_energy_range_uj")) {
-        metrics
-            .max_energy_joules
-            .with_label_values(&[zone_id, &name])
-            .set(prometheus_u64(max_energy_uj) / 1_000_000.0);
-    }
-
-    // Process subzones (e.g., intel-rapl:0:0, intel-rapl:0:1)
-    if let Ok(entries) = fs::read_dir(zone_path) {
-        for entry in entries.flatten() {
-            let Ok(entry_name) = entry.file_name().into_string() else {
-                continue;
-            };
-
-            // Subzones have names like "intel-rapl:0:0" (contain two colons)
-            if entry_name.contains(':')
-                && entry.path().is_dir()
-                && let Some(subzone_name) = read_trimmed(&entry.path().join("name"))
-            {
-                // Read subzone energy
-                if let Some(energy_uj) = read_u64(&entry.path().join("energy_uj")) {
-                    metrics
-                        .energy_joules
-                        .with_label_values(&[&entry_name, &subzone_name])
-                        .set(prometheus_u64(energy_uj) / 1_000_000.0);
-                }
-
-                // Read subzone max energy range
-                if let Some(max_energy_uj) = read_u64(&entry.path().join("max_energy_range_uj")) {
-                    metrics
-                        .max_energy_joules
-                        .with_label_values(&[&entry_name, &subzone_name])
-                        .set(prometheus_u64(max_energy_uj) / 1_000_000.0);
-                }
-            }
+fn update_rapl_zone(metrics: &RaplMetrics, zone_path: &Path, zone_id: &str) -> CollectionReport {
+    let Some(name) = read_trimmed(&zone_path.join("name")).filter(|name| !name.is_empty()) else {
+        return CollectionReport::error();
+    };
+    let mut report = CollectionReport::success();
+    // Energy counters are in microjoules; each independently readable field
+    // remains useful when the other attribute is inaccessible.
+    for (attribute, metric) in [
+        ("energy_uj", &metrics.energy_joules),
+        ("max_energy_range_uj", &metrics.max_energy_joules),
+    ] {
+        if let Some(value) = read_u64(&zone_path.join(attribute)) {
+            metric
+                .with_label_values(&[zone_id, &name])
+                .set(prometheus_u64(value) / 1_000_000.0);
+        } else {
+            report.record_error();
         }
     }
+    report
 }
 
 pub fn update_metrics() -> CollectionReport {
-    let metrics = metrics();
+    update_metrics_from_path(metrics(), Path::new("/sys/class/powercap"))
+}
+
+fn update_metrics_from_path(metrics: &RaplMetrics, base: &Path) -> CollectionReport {
     metrics.energy_joules.reset();
     metrics.max_energy_joules.reset();
 
-    let base = Path::new("/sys/class/powercap");
     let Ok(entries) = fs::read_dir(base) else {
         return CollectionReport::error();
     };
-
-    for entry in entries.flatten() {
+    let mut report = CollectionReport::success();
+    // Every registered powercap zone has a flat sysfs class entry, including
+    // subzones at arbitrary depth. Walking each entry exactly once avoids
+    // duplicate reads and assumptions about nesting or transport.
+    for entry in entries {
+        let Ok(entry) = entry else {
+            report.record_error();
+            continue;
+        };
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-
-        // Match intel-rapl:N or amd-rapl:N zones (top-level packages)
-        if (name.starts_with("intel-rapl:") || name.starts_with("amd-rapl:"))
-            && name.matches(':').count() == 1
-        {
-            let Ok(path) = fs::canonicalize(entry.path()) else {
-                continue;
-            };
-            update_rapl_zone(&path, &name);
+        if is_rapl_zone(&name) {
+            report.merge(update_rapl_zone(metrics, &entry.path(), &name));
         }
     }
-
-    CollectionReport::success()
+    report
 }
 
 #[cfg(test)]
@@ -126,86 +111,86 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn create_rapl_zone(
-        dir: &Path,
-        name: &str,
-        zone_name: &str,
-        energy: u64,
-        max_energy: u64,
-    ) -> std::path::PathBuf {
-        let zone_dir = dir.join(name);
-        fs::create_dir_all(&zone_dir).unwrap();
-        fs::write(zone_dir.join("name"), format!("{zone_name}\n")).unwrap();
-        fs::write(zone_dir.join("energy_uj"), format!("{energy}\n")).unwrap();
-        fs::write(
-            zone_dir.join("max_energy_range_uj"),
-            format!("{max_energy}\n"),
-        )
-        .unwrap();
+    fn create_rapl_zone(dir: &Path, zone_id: &str, name: &str, energy: u64) -> std::path::PathBuf {
+        let zone_dir = dir.join(zone_id);
+        fs::create_dir_all(&zone_dir).expect("zone directory");
+        fs::write(zone_dir.join("name"), format!("{name}\n")).expect("zone name");
+        fs::write(zone_dir.join("energy_uj"), format!("{energy}\n")).expect("energy");
+        fs::write(zone_dir.join("max_energy_range_uj"), "262143328850\n").expect("range");
         zone_dir
     }
 
     #[test]
-    fn test_read_string_trims_whitespace() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("name");
-        fs::write(&file, "  package-0  \n").unwrap();
-        assert_eq!(read_trimmed(&file), Some("package-0".to_string()));
-    }
-
-    #[test]
-    fn test_read_u64_parses_integer() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("energy_uj");
-        fs::write(&file, "123456789\n").unwrap();
-        assert_eq!(read_u64(&file), Some(123_456_789));
-    }
-
-    #[test]
-    fn test_read_u64_handles_invalid() {
-        let dir = TempDir::new().unwrap();
-        let file = dir.path().join("energy_uj");
-        fs::write(&file, "not_a_number\n").unwrap();
-        assert_eq!(read_u64(&file), None);
-    }
-
-    #[test]
-    fn test_update_rapl_zone_reads_energy() {
-        let dir = TempDir::new().unwrap();
-        let zone = create_rapl_zone(
-            dir.path(),
-            "intel-rapl:0",
-            "package-0",
-            1_000_000, // 1 Joule in microjoules
-            262_143_328_850,
+    fn every_flat_class_zone_is_read_once_including_deep_and_mmio_zones() {
+        let dir = TempDir::new().expect("fixture");
+        let registry = Registry::new();
+        let metrics = RaplMetrics::new(&registry);
+        for (id, name, energy) in [
+            ("intel-rapl:0", "package-0", 1_000_000),
+            ("intel-rapl:0:0", "core", 500_000),
+            ("intel-rapl:0:0:0", "deep", 250_000),
+            ("intel-rapl-mmio:0:1", "dram", 125_000),
+            ("amd-rapl:0", "package-0", 2_000_000),
+        ] {
+            let _zone = create_rapl_zone(dir.path(), id, name, energy);
+        }
+        fs::create_dir_all(dir.path().join("intel-rapl")).expect("control type");
+        fs::create_dir_all(dir.path().join("intel-rapl:0:")).expect("invalid zone");
+        fs::create_dir_all(dir.path().join("other:0")).expect("other driver");
+        assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
+        let families = registry.gather();
+        let energy = families
+            .iter()
+            .find(|family| family.name() == "rapl_energy_joules")
+            .expect("energy");
+        assert_eq!(energy.get_metric().len(), 5);
+        assert_eq!(
+            metrics
+                .energy_joules
+                .with_label_values(&["intel-rapl:0:0:0", "deep"])
+                .get(),
+            0.25
         );
-        update_rapl_zone(&zone, "intel-rapl:0");
-    }
-
-    #[test]
-    fn test_update_rapl_zone_with_subzones() {
-        let dir = TempDir::new().unwrap();
-        let zone = create_rapl_zone(
-            dir.path(),
-            "intel-rapl:0",
-            "package-0",
-            1_000_000,
-            262_143_328_850,
+        assert_eq!(
+            metrics
+                .energy_joules
+                .with_label_values(&["intel-rapl-mmio:0:1", "dram"])
+                .get(),
+            0.125
         );
-        // Create subzone
-        let _subzone = create_rapl_zone(&zone, "intel-rapl:0:0", "core", 500_000, 262_143_328_850);
-
-        update_rapl_zone(&zone, "intel-rapl:0");
+        assert_eq!(
+            metrics
+                .max_energy_joules
+                .with_label_values(&["amd-rapl:0", "package-0"])
+                .get(),
+            262_143.328_85
+        );
     }
 
     #[test]
-    fn test_update_rapl_zone_missing_name() {
-        let dir = TempDir::new().unwrap();
-        let zone_dir = dir.path().join("intel-rapl:0");
-        fs::create_dir_all(&zone_dir).unwrap();
-        fs::write(zone_dir.join("energy_uj"), "1_000_000\n").unwrap();
-        // No name file - should use "unknown"
-
-        update_rapl_zone(&zone_dir, "intel-rapl:0");
+    fn malformed_fields_report_partial_failure_and_vanished_zones_are_removed() {
+        let dir = TempDir::new().expect("fixture");
+        let registry = Registry::new();
+        let metrics = RaplMetrics::new(&registry);
+        let first = create_rapl_zone(dir.path(), "intel-rapl:0", "package", 1_000_000);
+        let second = create_rapl_zone(dir.path(), "intel-rapl:0:0", "core", 2_000_000);
+        assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
+        fs::remove_dir_all(first).expect("removed zone");
+        fs::write(second.join("energy_uj"), "invalid\n").expect("malformed field");
+        assert_eq!(
+            update_metrics_from_path(&metrics, dir.path()).error_count(),
+            1
+        );
+        let families = registry.gather();
+        assert!(
+            !families
+                .iter()
+                .any(|family| family.name() == "rapl_energy_joules")
+        );
+        let max = families
+            .iter()
+            .find(|family| family.name() == "rapl_max_energy_joules")
+            .expect("range");
+        assert_eq!(max.get_metric().len(), 1);
     }
 }
