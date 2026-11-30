@@ -2,11 +2,11 @@ use prometheus::proto::{Counter, Gauge, LabelPair, Metric, MetricFamily, MetricT
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Read, Write};
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -16,6 +16,7 @@ const MAX_METRICS_PER_PLUGIN: usize = 256;
 const MAX_SAMPLES_PER_METRIC: usize = 4_096;
 const MAX_LABELS_PER_SAMPLE: usize = 16;
 const MAX_TTL_SECONDS: u64 = 3_600;
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -57,15 +58,14 @@ struct Ack<'a> {
     error: Option<&'a str>,
 }
 
-#[derive(Clone)]
 struct StoredSnapshot {
     snapshot: PluginSnapshot,
     received: Instant,
 }
 
-static SNAPSHOTS: OnceLock<Mutex<HashMap<String, StoredSnapshot>>> = OnceLock::new();
+static SNAPSHOTS: OnceLock<Mutex<HashMap<String, Arc<StoredSnapshot>>>> = OnceLock::new();
 
-fn snapshots() -> &'static Mutex<HashMap<String, StoredSnapshot>> {
+fn snapshots() -> &'static Mutex<HashMap<String, Arc<StoredSnapshot>>> {
     SNAPSHOTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -111,7 +111,10 @@ fn validate_metric(metric: &PluginMetric) -> Result<(), String> {
             return Err(format!("counter {:?} has a negative sample", metric.name));
         }
         for label in sample.labels.keys() {
-            if !valid_name(label) || label.starts_with("__") {
+            if !valid_name(label)
+                || label.starts_with("__")
+                || matches!(label.as_str(), "_name_" | "_value_")
+            {
                 return Err(format!(
                     "metric {:?} has invalid label {label:?}",
                     metric.name
@@ -188,10 +191,10 @@ fn store_snapshot(snapshot: PluginSnapshot) -> Result<(), String> {
     }
     let _previous_snapshot = stored.insert(
         snapshot.plugin.clone(),
-        StoredSnapshot {
+        Arc::new(StoredSnapshot {
             snapshot,
             received: Instant::now(),
-        },
+        }),
     );
     drop(stored);
     Ok(())
@@ -286,10 +289,9 @@ pub fn metric_families() -> Vec<MetricFamily> {
     let mut valid = Vec::new();
     for stored in &stored {
         let plugin = stored.snapshot.plugin.as_str();
-        let age = stored.received.elapsed().as_secs_f64();
-        let is_valid =
-            stored.received.elapsed() <= Duration::from_secs(stored.snapshot.ttl_seconds);
-        ages.push((plugin, age));
+        let age = stored.received.elapsed();
+        let is_valid = age <= Duration::from_secs(stored.snapshot.ttl_seconds);
+        ages.push((plugin, age.as_secs_f64()));
         valid.push((plugin, if is_valid { 1.0 } else { 0.0 }));
         if is_valid {
             families.extend(
@@ -325,16 +327,44 @@ fn write_ack(stream: &mut UnixStream, ack: &Ack<'_>) -> Result<(), String> {
         .map_err(|error| format!("write plugin ACK: {error}"))
 }
 
+// A per-read socket timeout is not an end-to-end message deadline: a peer
+// can drip bytes indefinitely. Recompute the remaining budget after each read.
+fn read_exact_until(
+    stream: &mut UnixStream,
+    mut buffer: &mut [u8],
+    deadline: Instant,
+) -> io::Result<()> {
+    while !buffer.is_empty() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "plugin message deadline exceeded",
+            ));
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        match stream.read(buffer) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "incomplete plugin message",
+                ));
+            }
+            Ok(n) => buffer = &mut buffer[n..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
 fn handle_connection(mut stream: UnixStream) -> Result<(), String> {
+    let deadline = Instant::now() + MESSAGE_TIMEOUT;
     stream
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .map_err(|error| format!("set plugin socket read timeout: {error}"))?;
-    stream
-        .set_write_timeout(Some(Duration::from_secs(2)))
+        .set_write_timeout(Some(MESSAGE_TIMEOUT))
         .map_err(|error| format!("set plugin socket write timeout: {error}"))?;
     let mut header = [0_u8; 4];
-    stream
-        .read_exact(&mut header)
+    read_exact_until(&mut stream, &mut header, deadline)
         .map_err(|error| format!("read plugin message length: {error}"))?;
     let length = usize::try_from(u32::from_be_bytes(header))
         .map_err(|_| "plugin message length does not fit usize".to_string())?;
@@ -350,8 +380,7 @@ fn handle_connection(mut stream: UnixStream) -> Result<(), String> {
         return Err(error);
     }
     let mut body = vec![0_u8; length];
-    stream
-        .read_exact(&mut body)
+    read_exact_until(&mut stream, &mut body, deadline)
         .map_err(|error| format!("read plugin message: {error}"))?;
     let result = serde_json::from_slice::<PluginSnapshot>(&body)
         .map_err(|error| format!("parse plugin snapshot JSON: {error}"))
@@ -386,15 +415,34 @@ fn prepare_socket(path: &Path) -> Result<UnixListener, String> {
             )
         })?;
     }
-    if path.exists() {
-        if UnixStream::connect(path).is_ok() {
-            return Err(format!(
-                "plugin socket {} is already accepting connections",
-                path.display()
-            ));
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if !metadata.file_type().is_socket() {
+                return Err(format!(
+                    "plugin socket path {} exists and is not a socket",
+                    path.display()
+                ));
+            }
+            match UnixStream::connect(path) {
+                Ok(_) => {
+                    return Err(format!(
+                        "plugin socket {} is already accepting connections",
+                        path.display()
+                    ));
+                }
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    fs::remove_file(path).map_err(|error| {
+                        format!("remove stale plugin socket {}: {error}", path.display())
+                    })?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("check plugin socket {}: {error}", path.display()));
+                }
+            }
         }
-        fs::remove_file(path)
-            .map_err(|error| format!("remove stale plugin socket {}: {error}", path.display()))?;
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("inspect plugin socket {}: {error}", path.display())),
     }
     let listener = UnixListener::bind(path)
         .map_err(|error| format!("bind plugin socket {}: {error}", path.display()))?;
@@ -444,6 +492,73 @@ mod tests {
                     value: 42.0,
                 }],
             }],
+        }
+    }
+
+    #[test]
+    fn refuses_to_remove_non_socket_paths() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("plugins.sock");
+        fs::write(&path, "retain me").expect("write fixture");
+        assert!(prepare_socket(&path).is_err());
+        assert_eq!(
+            fs::read_to_string(&path).expect("retained file"),
+            "retain me"
+        );
+        let link = dir.path().join("link.sock");
+        std::os::unix::fs::symlink(&path, &link).expect("create symlink");
+        assert!(prepare_socket(&link).is_err());
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("retained symlink")
+                .is_symlink()
+        );
+    }
+
+    #[test]
+    fn refuses_live_socket_and_recovers_stale_socket() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("plugins.sock");
+        let listener = prepare_socket(&path).expect("bind fixture");
+        assert!(prepare_socket(&path).is_err());
+        drop(listener);
+        let _replacement = prepare_socket(&path).expect("replace stale socket");
+    }
+
+    #[test]
+    fn message_deadline_is_not_reset_by_partial_reads() {
+        let (mut reader, mut writer) = UnixStream::pair().expect("socket pair");
+        let sender = std::thread::spawn(move || {
+            for _ in 0..10 {
+                if writer.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        });
+        let mut bytes = [0; 10];
+        let result = read_exact_until(
+            &mut reader,
+            &mut bytes,
+            Instant::now() + Duration::from_millis(120),
+        );
+        drop(reader);
+        sender.join().expect("sender finished");
+        let error = result.expect_err("partial message must time out");
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+    }
+
+    #[test]
+    fn rejects_labels_reserved_for_json_exposition() {
+        for label in ["_name_", "_value_"] {
+            let mut snapshot = snapshot();
+            let _previous = snapshot.metrics[0].samples[0]
+                .labels
+                .insert(label.to_string(), "reserved".to_string());
+            assert!(validate_snapshot(&snapshot).is_err());
         }
     }
 
