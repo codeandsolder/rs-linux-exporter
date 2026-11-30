@@ -5,8 +5,9 @@ use crate::metric_support::prometheus_u64;
 use crate::runtime::debug_enabled;
 use prometheus::GaugeVec;
 use rustix::fs::{AtFlags, Mode, OFlags, StatVfs, StatxFlags, fstatvfs, open, statx};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock, mpsc};
@@ -152,7 +153,7 @@ fn reset_metrics(metrics: &FilesystemMetrics) {
 struct Mount {
     id: u64,
     parent: u64,
-    device_number: String,
+    device_number: (u32, u32),
     root: OsString,
     path: PathBuf,
     source: OsString,
@@ -160,13 +161,40 @@ struct Mount {
 }
 
 impl Mount {
-    fn labels(&self) -> [std::borrow::Cow<'_, str>; 3] {
+    fn labels(&self) -> [Cow<'_, str>; 3] {
         [
-            self.path.to_string_lossy(),
-            self.source.to_string_lossy(),
+            mount_label(self.path.as_os_str()),
+            mount_label(&self.source),
             self.fstype.as_str().into(),
         ]
     }
+}
+
+// Prometheus label values must be UTF-8. Escape invalid bytes and literal
+// backslashes without conflating different paths with replacement characters.
+fn mount_label(value: &OsStr) -> Cow<'_, str> {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = value.as_encoded_bytes();
+    if let Some(text) = value.to_str()
+        && !text.contains('\\')
+    {
+        return Cow::Borrowed(text);
+    }
+    let mut label = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for character in chunk.valid().chars() {
+            if character == '\\' {
+                label.push('\\');
+            }
+            label.push(character);
+        }
+        for &byte in chunk.invalid() {
+            label.push_str("\\x");
+            label.push(char::from(HEX[usize::from(byte >> 4)]));
+            label.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+    }
+    Cow::Owned(label)
 }
 
 // Mountinfo is a byte-oriented kernel interface. Decode escaped bytes exactly
@@ -208,11 +236,19 @@ fn parse_mount(line: &[u8]) -> Result<Mount, String> {
     };
     let id = parse_id(next()?)?;
     let parent = parse_id(next()?)?;
-    let device_number = std::str::from_utf8(next()?)
-        .map_err(|error| error.to_string())?
-        .to_owned();
+    let device = std::str::from_utf8(next()?).map_err(|error| error.to_string())?;
+    let (major, minor) = device
+        .split_once(':')
+        .ok_or_else(|| "invalid mountinfo device number".to_owned())?;
+    let device_number = (
+        major.parse::<u32>().map_err(|error| error.to_string())?,
+        minor.parse::<u32>().map_err(|error| error.to_string())?,
+    );
     let root = unescape_mount_field(next()?);
     let path = PathBuf::from(unescape_mount_field(next()?));
+    if !path.is_absolute() {
+        return Err("mountinfo path is not absolute".to_owned());
+    }
     let _options = next()?;
     // Optional fields have no fixed count. The separator is required.
     loop {
@@ -236,26 +272,56 @@ fn parse_mount(line: &[u8]) -> Result<Mount, String> {
     })
 }
 
+fn hidden_mounts(mounts: &[Mount]) -> HashSet<u64> {
+    // Same-path children are mount stacks. A hidden lower mount's other
+    // children (and their subtrees) are inaccessible through the namespace,
+    // while the same-path upper mount and its subtree remain visible.
+    let by_id: HashMap<_, _> = mounts.iter().map(|mount| (mount.id, mount)).collect();
+    let mut children: HashMap<u64, Vec<&Mount>> = HashMap::new();
+    let mut hidden = HashSet::new();
+    for mount in mounts.iter().filter(|mount| mount.parent != mount.id) {
+        children.entry(mount.parent).or_default().push(mount);
+        if by_id
+            .get(&mount.parent)
+            .is_some_and(|parent| parent.path == mount.path)
+        {
+            let _new = hidden.insert(mount.parent);
+        }
+    }
+    let mut queue = VecDeque::new();
+    for id in &hidden {
+        if let (Some(parent), Some(descendants)) = (by_id.get(id), children.get(id)) {
+            queue.extend(
+                descendants
+                    .iter()
+                    .filter(|child| child.path != parent.path)
+                    .map(|child| child.id),
+            );
+        }
+    }
+    let mut visited = HashSet::new();
+    while let Some(id) = queue.pop_front() {
+        if visited.insert(id) {
+            let _new = hidden.insert(id);
+            if let Some(descendants) = children.get(&id) {
+                queue.extend(descendants.iter().map(|child| child.id));
+            }
+        }
+    }
+    hidden
+}
+
 fn parse_mounts(contents: &[u8], config: &AppConfig) -> Result<Vec<Mount>, String> {
     let mounts = contents
         .split(|byte| *byte == b'\n')
         .filter(|line| !line.is_empty())
         .map(parse_mount)
         .collect::<Result<Vec<_>, _>>()?;
-    // A mount stacked over another at the same path hides the lower mount.
-    // Filter hidden mounts before applying filesystem-type exclusions, so an
-    // excluded top mount cannot cause stats from it to be labeled as the lower one.
-    let paths: HashMap<_, _> = mounts.iter().map(|mount| (mount.id, &mount.path)).collect();
-    let hidden: HashSet<_> = mounts
-        .iter()
-        .filter(|mount| {
-            mount.parent != mount.id
-                && paths
-                    .get(&mount.parent)
-                    .is_some_and(|parent| **parent == mount.path)
-        })
-        .map(|mount| mount.parent)
-        .collect();
+    let mut ids = HashSet::with_capacity(mounts.len());
+    if mounts.iter().any(|mount| !ids.insert(mount.id)) {
+        return Err("duplicate mountinfo ID".to_owned());
+    }
+    let hidden = hidden_mounts(&mounts);
     let mut mounts: Vec<_> = mounts
         .into_iter()
         .filter(|mount| {
@@ -286,10 +352,13 @@ fn sample_mount(mount: &Mount) -> Result<Sample, String> {
         &fd,
         "",
         AtFlags::EMPTY_PATH | AtFlags::STATX_DONT_SYNC,
-        StatxFlags::MNT_ID,
+        StatxFlags::MNT_ID | StatxFlags::BASIC_STATS,
     )
     .map_err(|error| format!("identify mount: {error}"))?;
-    if identity.stx_mask & StatxFlags::MNT_ID.bits() == 0 || identity.stx_mnt_id != mount.id {
+    if identity.stx_mask & StatxFlags::MNT_ID.bits() == 0
+        || identity.stx_mnt_id != mount.id
+        || (identity.stx_dev_major, identity.stx_dev_minor) != mount.device_number
+    {
         return Err("mount identity changed or unavailable".to_owned());
     }
     let stat = fstatvfs(&fd).map_err(|error| format!("statvfs: {error}"))?;
@@ -351,6 +420,7 @@ impl MountJobs {
         mount: Mount,
         collect: fn(&Mount) -> Result<Sample, String>,
     ) -> Result<(), String> {
+        let _previous = self.last_started.insert(mount.clone(), Instant::now());
         let sender = self.sender.clone();
         let worker_mount = mount.clone();
         let _worker = thread::Builder::new()
@@ -364,7 +434,6 @@ impl MountJobs {
                 });
             })
             .map_err(|error| format!("spawn filesystem worker: {error}"))?;
-        let _previous = self.last_started.insert(mount.clone(), Instant::now());
         let _previous = self.running.insert(mount, true);
         Ok(())
     }
@@ -515,7 +584,7 @@ mod tests {
         Mount {
             id,
             parent: 0,
-            device_number: "0:1".to_owned(),
+            device_number: (0, 1),
             root: "/".into(),
             path: name.into(),
             source: "device".into(),
@@ -534,6 +603,25 @@ mod tests {
     }
 
     #[test]
+    fn hidden_mount_subtrees_are_excluded_but_upper_subtrees_are_kept() {
+        let contents = b"1 0 0:1 / /mnt rw - ext4 /dev/a rw\n2 1 0:2 / /mnt/hidden rw - ext4 /dev/b rw\n3 2 0:3 / /mnt/hidden rw - ext4 /dev/c rw\n4 1 0:4 / /mnt rw - ext4 /dev/d rw\n5 4 0:5 / /mnt/visible rw - ext4 /dev/e rw\n";
+        let mounts = parse_mounts(contents, &AppConfig::default()).expect("mounts");
+        assert_eq!(
+            mounts.iter().map(|mount| mount.id).collect::<Vec<_>>(),
+            vec![4, 5]
+        );
+    }
+
+    #[test]
+    fn mount_labels_distinguish_invalid_bytes_from_literal_escapes() {
+        assert_eq!(mount_label(OsStr::from_bytes(b"/mnt/a b")), "/mnt/a b");
+        let invalid = OsStr::from_bytes(b"/mnt/\xff");
+        let literal = OsStr::new(r"/mnt/\xff");
+        assert_ne!(mount_label(invalid), mount_label(literal));
+        assert_ne!(mount_label(invalid), mount_label(OsStr::new("/mnt/�")));
+    }
+
+    #[test]
     fn mount_identity_matches_live_kernel_mount_table() {
         let contents = std::fs::read("/proc/self/mountinfo").expect("mountinfo");
         let root = contents
@@ -547,8 +635,12 @@ mod tests {
             .expect("root mount");
         let sample = sample_mount(&root).expect("live mount statistics");
         assert!(sample.values[0] > 0.0);
+        let root_id = root.id;
         let mut wrong = root;
         wrong.id = u64::MAX;
+        assert!(sample_mount(&wrong).is_err());
+        wrong.id = root_id;
+        wrong.device_number = (u32::MAX, u32::MAX);
         assert!(sample_mount(&wrong).is_err());
     }
 
