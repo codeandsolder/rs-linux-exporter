@@ -1,12 +1,15 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
 use crate::metric_support::{RegisterMetricResultExt, prometheus_i64};
+use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
+use crate::subprocess::{CommandPrefix, run_bounded_prefix};
 use prometheus::{CounterVec, GaugeVec};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct JournalMetrics {
     events_total: CounterVec,
@@ -53,34 +56,52 @@ impl JournalMetrics {
     }
 }
 
-#[derive(Default)]
-struct JournalState {
-    cursor: Option<String>,
-    remote_cursor: Option<String>,
-    last_refresh: Option<Instant>,
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum Cursor {
+    Beginning,
+    After(String),
+}
+
+#[derive(Clone)]
+struct Cursors {
+    local: Cursor,
+    remote: Cursor,
+}
+
+struct JournalSettings {
+    binary: String,
+    timeout: Duration,
+}
+
+impl JournalSettings {
+    fn from_config(config: &AppConfig) -> Self {
+        Self {
+            binary: config.journalctl_binary.clone(),
+            timeout: Duration::from_millis(config.journal_timeout_ms),
+        }
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(&self.binary);
+        let _command = command.args(args);
+        command
+    }
+}
+
+struct JournalBatch {
+    cursors: Cursors,
+    local_events: Vec<Value>,
+    remote_events: Vec<Value>,
+    report: CollectionReport,
 }
 
 static METRICS: OnceLock<JournalMetrics> = OnceLock::new();
-static STATE: Mutex<JournalState> = Mutex::new(JournalState {
-    cursor: None,
-    remote_cursor: None,
-    last_refresh: None,
-});
+static CURSORS: Mutex<Option<Cursors>> = Mutex::new(None);
+static REFRESH: Mutex<RefreshState<JournalBatch>> = Mutex::new(RefreshState::new());
+const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
 fn metrics() -> &'static JournalMetrics {
     METRICS.get_or_init(JournalMetrics::new)
-}
-
-fn run_journalctl(config: &AppConfig, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(&config.journalctl_binary);
-    let _command = command.args(args);
-    crate::subprocess::run_bounded(
-        command,
-        Duration::from_millis(config.journal_timeout_ms),
-        4 * 1024 * 1024,
-        "journalctl",
-    )
-    .map_err(|error| error.to_string())
 }
 
 fn extract_cursor(output: &str) -> Option<String> {
@@ -205,121 +226,222 @@ fn apply_event(value: &Value) {
     }
 }
 
-fn initialize_cursor(config: &AppConfig) -> Result<String, String> {
-    let output = run_journalctl(config, &["-n", "0", "--show-cursor", "--no-pager"])?;
-    extract_cursor(&output).ok_or_else(|| "journalctl returned no cursor".to_string())
+fn initialize_cursor(settings: &JournalSettings) -> Result<Cursor, String> {
+    let output = crate::subprocess::run_bounded(
+        settings.command(&["-n", "0", "--show-cursor", "--no-pager"]),
+        settings.timeout,
+        MAX_OUTPUT_BYTES,
+        "journalctl cursor",
+    )
+    .map_err(|error| error.to_string())?;
+    extract_cursor(&output).map_or_else(
+        || {
+            if output.trim().is_empty() || output.trim() == "-- No entries --" {
+                // A genuinely empty journal has no tail cursor. The first later
+                // entry must be read, rather than discarded by tail initialization.
+                Ok(Cursor::Beginning)
+            } else {
+                Err("journalctl returned no cursor".to_owned())
+            }
+        },
+        |cursor| Ok(Cursor::After(cursor)),
+    )
 }
 
-fn apply_json_events(output: &str, error_context: &str, apply: fn(&Value)) {
-    for line in output
-        .lines()
-        .filter(|line| line.trim_start().starts_with('{'))
-    {
-        match serde_json::from_str::<Value>(line) {
-            Ok(value) => apply(&value),
-            Err(error) if debug_enabled() => {
-                eprintln!("journal: {error_context}: {error}");
-            }
-            Err(_) => {}
-        }
+struct StreamBatch {
+    cursor: Cursor,
+    events: Vec<Value>,
+    report: CollectionReport,
+}
+
+fn parse_prefix(cursor: Cursor, stdout: &[u8]) -> StreamBatch {
+    let mut batch = StreamBatch {
+        cursor,
+        events: Vec::new(),
+        report: CollectionReport::success(),
+    };
+    let mut seen = HashSet::new();
+    if let Cursor::After(previous) = &batch.cursor {
+        let _inserted = seen.insert(previous.clone());
     }
+    // Only newline-terminated JSON records are committed. The byte cap or
+    // timeout can interrupt an arbitrary UTF-8 code point or JSON object.
+    for line in stdout.split_inclusive(|byte| *byte == b'\n') {
+        if !line.ends_with(b"\n") {
+            batch.report.record_error();
+            break;
+        }
+        let line = line.trim_ascii();
+        if line.is_empty() || line == b"-- No entries --" {
+            continue;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else {
+            batch.report.record_error();
+            break;
+        };
+        let Some(cursor) = value
+            .get("__CURSOR")
+            .and_then(Value::as_str)
+            .filter(|cursor| !cursor.is_empty())
+        else {
+            batch.report.record_error();
+            break;
+        };
+        if !seen.insert(cursor.to_owned()) {
+            batch.report.record_error();
+            break;
+        }
+        batch.cursor = Cursor::After(cursor.to_owned());
+        batch.events.push(value);
+    }
+    batch
+}
+
+fn read_stream(settings: &JournalSettings, cursor: Cursor, remote: bool) -> StreamBatch {
+    let mut command = settings.command(&[
+        "-o",
+        "json",
+        "--no-pager",
+        "--output-fields=PRIORITY,_TRANSPORT,MESSAGE,SYSLOG_IDENTIFIER",
+    ]);
+    if let Cursor::After(value) = &cursor {
+        let _command = command.arg(format!("--after-cursor={value}"));
+    }
+    if remote {
+        let _command = command.arg("_COMM=udp514-journal");
+    } else {
+        let _command = command.args(["-p", "warning"]);
+    }
+    let output = run_bounded_prefix(
+        command,
+        settings.timeout,
+        MAX_OUTPUT_BYTES,
+        "journalctl incremental read",
+    );
+    let (stdout, completion) = match output {
+        Ok(CommandPrefix { stdout, completion }) => (stdout, completion),
+        Err(error) => (Vec::new(), Err(error)),
+    };
+    let mut batch = parse_prefix(cursor, &stdout);
+    if let Err(error) = completion {
+        if debug_enabled() {
+            eprintln!("journal: incremental read failed: {error}");
+        }
+        batch.report.record_error();
+    }
+    batch
+}
+
+fn collect(settings: &JournalSettings, cursors: Option<Cursors>) -> Result<JournalBatch, String> {
+    let Some(cursors) = cursors else {
+        let cursor = initialize_cursor(settings)?;
+        return Ok(JournalBatch {
+            cursors: Cursors {
+                local: cursor.clone(),
+                remote: cursor,
+            },
+            local_events: Vec::new(),
+            remote_events: Vec::new(),
+            report: CollectionReport::success(),
+        });
+    };
+    // These are independent streams. Failure to read one must not prevent
+    // the other from advancing its cursor.
+    let local = read_stream(settings, cursors.local, false);
+    let remote = read_stream(settings, cursors.remote, true);
+    let mut report = local.report;
+    report.merge(remote.report);
+    Ok(JournalBatch {
+        cursors: Cursors {
+            local: local.cursor,
+            remote: remote.cursor,
+        },
+        local_events: local.events,
+        remote_events: remote.events,
+        report,
+    })
+}
+
+fn apply_batch(batch: JournalBatch) -> CollectionReport {
+    for event in &batch.local_events {
+        apply_event(event);
+    }
+    for event in &batch.remote_events {
+        apply_remote_event(event);
+    }
+    // Commit the cursors only after the corresponding events have been
+    // applied. The refresh handoff guarantees this runs before new work.
+    *CURSORS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(batch.cursors);
+    batch.report
 }
 
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    let interval = Duration::from_secs(config.journal_interval_seconds);
-    let Ok(mut state) = STATE.lock() else {
-        return CollectionReport::error();
-    };
-    if state
-        .last_refresh
-        .is_some_and(|instant| instant.elapsed() < interval)
-    {
-        return CollectionReport::success();
-    }
-    state.last_refresh = Some(Instant::now());
-
-    if state.cursor.is_none() || state.remote_cursor.is_none() {
-        match initialize_cursor(config) {
-            Ok(cursor) => {
-                state.cursor = Some(cursor.clone());
-                state.remote_cursor = Some(cursor);
-                return CollectionReport::success();
-            }
-            Err(error) => {
-                if debug_enabled() {
-                    eprintln!("journal: {error}");
-                }
-                return CollectionReport::error();
-            }
-        }
-    }
-
-    let cursor = state.cursor.as_deref().unwrap_or_default();
-    let cursor_arg = format!("--after-cursor={cursor}");
-    let output = match run_journalctl(
-        config,
-        &[
-            &cursor_arg,
-            "-p",
-            "warning",
-            "-o",
-            "json",
-            "--show-cursor",
-            "--no-pager",
-        ],
-    ) {
-        Ok(output) => output,
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("journal: incremental read failed: {error}");
-            }
-            state.cursor = initialize_cursor(config).ok();
-            return CollectionReport::error();
-        }
-    };
-
-    apply_json_events(&output, "invalid JSON event", apply_event);
-    if let Some(cursor) = extract_cursor(&output) {
-        state.cursor = Some(cursor);
-    }
-
-    let remote_cursor = state.remote_cursor.as_deref().unwrap_or_default();
-    let remote_cursor_arg = format!("--after-cursor={remote_cursor}");
-    match run_journalctl(
-        config,
-        &[
-            &remote_cursor_arg,
-            "-o",
-            "json",
-            "--show-cursor",
-            "--no-pager",
-            "_COMM=udp514-journal",
-        ],
-    ) {
-        Ok(remote_output) => {
-            apply_json_events(
-                &remote_output,
-                "invalid remote syslog JSON event",
-                apply_remote_event,
-            );
-            if let Some(cursor) = extract_cursor(&remote_output) {
-                state.remote_cursor = Some(cursor);
-            }
-        }
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("journal: remote syslog read failed: {error}");
-            }
-            state.remote_cursor = initialize_cursor(config).ok();
-            return CollectionReport::error();
-        }
-    }
-    CollectionReport::success()
+    poll_background(
+        &REFRESH,
+        Duration::from_secs(config.journal_interval_seconds),
+        "journal",
+        || {
+            let settings = JournalSettings::from_config(config);
+            let cursors = CURSORS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            move || collect(&settings, cursors)
+        },
+        |batch, _| apply_batch(batch),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{classify, event_timestamp_seconds, extract_cursor};
+    use super::*;
+
+    #[test]
+    fn cursor_commits_only_complete_valid_records() {
+        let previous = Cursor::After("old".to_owned());
+        let batch = parse_prefix(
+            previous.clone(),
+            br#"{"__CURSOR":"first","MESSAGE":"a"}
+{"__CURSOR":"second","MESSAGE":"b"}
+{"__CURSOR":"incomplete""#,
+        );
+        assert_eq!(batch.events.len(), 2);
+        assert_eq!(batch.cursor, Cursor::After("second".to_owned()));
+        assert_eq!(batch.report.error_count(), 1);
+        let batch = parse_prefix(previous.clone(), b"not-json\n{\"__CURSOR\":\"later\"}\n");
+        assert!(batch.events.is_empty());
+        assert_eq!(batch.cursor, previous);
+        assert_eq!(batch.report.error_count(), 1);
+    }
+
+    #[test]
+    fn duplicate_or_missing_cursor_does_not_skip_unprocessed_entries() {
+        let batch = parse_prefix(
+            Cursor::Beginning,
+            br#"{"__CURSOR":"first"}
+{"__CURSOR":"first"}
+{"__CURSOR":"later"}
+"#,
+        );
+        assert_eq!(batch.events.len(), 1);
+        assert_eq!(batch.cursor, Cursor::After("first".to_owned()));
+        assert!(!batch.report.is_success());
+        let batch = parse_prefix(Cursor::Beginning, b"{}\n");
+        assert!(batch.events.is_empty());
+        assert_eq!(batch.cursor, Cursor::Beginning);
+        assert!(!batch.report.is_success());
+    }
+
+    #[test]
+    fn empty_success_does_not_advance_cursor() {
+        let previous = Cursor::After("old".to_owned());
+        let batch = parse_prefix(previous.clone(), b"-- No entries --\n");
+        assert_eq!(batch.cursor, previous);
+        assert!(batch.events.is_empty());
+        assert!(batch.report.is_success());
+    }
 
     #[test]
     fn classifies_high_value_failure_messages() {
