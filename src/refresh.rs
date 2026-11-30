@@ -12,31 +12,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 // per refresh independently of the size of the configured target list/tailnet.
 const MAX_CONCURRENT_PROBES_PER_REFRESH: usize = 8;
 
-pub struct IntervalGate {
-    last_attempt: Option<Instant>,
-}
-
-impl IntervalGate {
-    pub const fn new() -> Self {
-        Self { last_attempt: None }
-    }
-
-    pub fn due(&mut self, interval: Duration) -> bool {
-        self.due_at(interval, Instant::now())
-    }
-
-    fn due_at(&mut self, interval: Duration, now: Instant) -> bool {
-        if self
-            .last_attempt
-            .is_some_and(|last| now.saturating_duration_since(last) < interval)
-        {
-            return false;
-        }
-        self.last_attempt = Some(now);
-        true
-    }
-}
-
 struct CompletedRefresh<T> {
     result: Result<T, String>,
     unix_seconds: f64,
@@ -290,17 +265,6 @@ where
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn interval_gate_is_due_at_exact_boundary() {
-        let mut gate = IntervalGate::new();
-        let start = Instant::now();
-        let interval = Duration::from_secs(30);
-
-        assert!(gate.due_at(interval, start));
-        assert!(!gate.due_at(interval, start + Duration::from_secs(29)));
-        assert!(gate.due_at(interval, start + interval));
-    }
 
     #[test]
     fn refresh_moves_non_clone_snapshot_exactly_once_and_coalesces() {

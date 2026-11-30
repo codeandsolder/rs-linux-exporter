@@ -227,9 +227,9 @@ ipmi_interval_seconds = 30
 ipmi_timeout_ms = 10000
 # IPMI sensor_key encodes owner address:channel:LUN:sensor number.
 
-# SMART is intentionally slower than the one-second host collection loop and
-# auto-disables when smartctl is absent. Direct ATA access may require
-# CAP_SYS_RAWIO under a hardened systemd service.
+# SMART refreshes in a single background worker and auto-disables when
+# smartctl is absent. Device series include the smartctl device_type selector.
+# Direct ATA access may require CAP_SYS_RAWIO under a hardened systemd service.
 smartctl_binary = "smartctl"
 smart_interval_seconds = 60
 smartctl_timeout_ms = 5000
@@ -240,7 +240,8 @@ journalctl_binary = "journalctl"
 journal_interval_seconds = 10
 journal_timeout_ms = 5000
 
-# Chrony/NTP daemon telemetry. The datasource auto-disables if chronyc is absent.
+# Chrony/NTP daemon telemetry refreshes in the background. The datasource
+# auto-disables if chronyc is absent.
 ntp_binary = "chronyc"
 ntp_interval_seconds = 30
 ntp_timeout_ms = 3000

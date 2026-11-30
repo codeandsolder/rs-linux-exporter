@@ -1,9 +1,9 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
 use crate::metric_support::RegisterMetricResultExt;
-use crate::refresh::IntervalGate;
-use crate::runtime::debug_enabled;
+use crate::refresh::{RefreshState, poll_background};
 use prometheus::{Gauge, GaugeVec};
+use std::collections::HashSet;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -18,15 +18,6 @@ const SOURCE_STATES: &[(&str, &str)] = &[
 ];
 
 const SOURCE_MODES: &[(&str, &str)] = &[("^", "server"), ("=", "peer"), ("#", "local")];
-
-static NTP_REFRESH: Mutex<IntervalGate> = Mutex::new(IntervalGate::new());
-
-fn due(interval: Duration) -> bool {
-    NTP_REFRESH
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .due(interval)
-}
 
 #[derive(Debug, Clone, PartialEq)]
 struct TrackingSnapshot {
@@ -338,9 +329,13 @@ fn metrics() -> &'static NtpMetrics {
 }
 
 fn parse_f64(value: &str, field: &str) -> Result<f64, String> {
-    value
+    let parsed = value
         .parse::<f64>()
-        .map_err(|error| format!("invalid chrony {field} value {value:?}: {error}"))
+        .map_err(|error| format!("invalid chrony {field} value {value:?}: {error}"))?;
+    if !parsed.is_finite() {
+        return Err(format!("non-finite chrony {field} value {value:?}"));
+    }
+    Ok(parsed)
 }
 
 fn parse_tracking(line: &str) -> Result<TrackingSnapshot, String> {
@@ -384,6 +379,7 @@ fn source_state(value: &str) -> Result<&'static str, String> {
 
 fn parse_sources(contents: &str) -> Result<Vec<SourceSnapshot>, String> {
     let mut sources = Vec::new();
+    let mut identities = HashSet::new();
     for (index, line) in contents
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -402,12 +398,19 @@ fn parse_sources(contents: &str) -> Result<Vec<SourceSnapshot>, String> {
             .map_err(|error| format!("invalid chrony poll exponent {:?}: {error}", fields[4]))?;
         let reach = u8::from_str_radix(fields[5], 8)
             .map_err(|error| format!("invalid chrony reachability {:?}: {error}", fields[5]))?;
+        let poll_seconds = 2_f64.powi(poll);
+        if !poll_seconds.is_finite() || poll_seconds <= 0.0 {
+            return Err(format!("chrony poll exponent {poll} is out of range"));
+        }
+        if !identities.insert(fields[2]) {
+            return Err(format!("duplicate chrony source identity {:?}", fields[2]));
+        }
         sources.push(SourceSnapshot {
             mode: source_mode(fields[0])?.to_string(),
             state: source_state(fields[1])?.to_string(),
             source: fields[2].to_string(),
             stratum: parse_f64(fields[3], "source stratum")?,
-            poll_seconds: 2_f64.powi(poll),
+            poll_seconds,
             reachability: f64::from(reach),
             last_rx_seconds: parse_f64(fields[6], "source last-rx")?,
             adjusted_offset_seconds: parse_f64(fields[7], "source adjusted offset")?,
@@ -439,43 +442,60 @@ fn parse_activity(line: &str) -> Result<ActivitySnapshot, String> {
     })
 }
 
-fn run_chronyc(config: &AppConfig, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(&config.ntp_binary);
-    let _command = command.args(["-n", "-c"]).args(args);
-    crate::subprocess::run_bounded(
-        command,
-        Duration::from_millis(config.ntp_timeout_ms),
-        256 * 1024,
-        "chronyc command",
-    )
-    .map_err(|error| error.to_string())
+struct NtpSettings {
+    binary: String,
+    timeout: Duration,
 }
 
-fn collect(
-    config: &AppConfig,
-) -> Result<(TrackingSnapshot, Vec<SourceSnapshot>, ActivitySnapshot), String> {
-    let tracking = parse_tracking(&run_chronyc(config, &["tracking"])?)?;
-    let sources = parse_sources(&run_chronyc(config, &["sources"])?)?;
-    let activity = parse_activity(&run_chronyc(config, &["activity"])?)?;
-    Ok((tracking, sources, activity))
+impl NtpSettings {
+    fn from_config(config: &AppConfig) -> Self {
+        Self {
+            binary: config.ntp_binary.clone(),
+            timeout: Duration::from_millis(config.ntp_timeout_ms),
+        }
+    }
+
+    fn run(&self, command_name: &str) -> Result<String, String> {
+        let mut command = Command::new(&self.binary);
+        let _command = command.args(["-n", "-c", command_name]);
+        crate::subprocess::run_bounded(command, self.timeout, 256 * 1024, "chronyc command")
+            .map_err(|error| error.to_string())
+    }
+}
+
+struct Snapshot {
+    tracking: TrackingSnapshot,
+    sources: Vec<SourceSnapshot>,
+    activity: ActivitySnapshot,
+}
+
+static REFRESH: Mutex<RefreshState<Snapshot>> = Mutex::new(RefreshState::new());
+
+fn collect(settings: &NtpSettings) -> Result<Snapshot, String> {
+    let tracking = parse_tracking(&settings.run("tracking")?)?;
+    let sources = parse_sources(&settings.run("sources")?)?;
+    let activity = parse_activity(&settings.run("activity")?)?;
+    Ok(Snapshot {
+        tracking,
+        sources,
+        activity,
+    })
 }
 
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    if !due(Duration::from_secs(config.ntp_interval_seconds)) {
-        return CollectionReport::success();
-    }
-    match collect(config) {
-        Ok((tracking, sources, activity)) => {
-            metrics().apply(&tracking, &sources, activity);
+    poll_background(
+        &REFRESH,
+        Duration::from_secs(config.ntp_interval_seconds),
+        "ntp",
+        || {
+            let settings = NtpSettings::from_config(config);
+            move || collect(&settings)
+        },
+        |snapshot, _| {
+            metrics().apply(&snapshot.tracking, &snapshot.sources, snapshot.activity);
             CollectionReport::success()
-        }
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("ntp: {error}");
-            }
-            CollectionReport::error()
-        }
-    }
+        },
+    )
 }
 
 #[cfg(test)]
@@ -516,6 +536,21 @@ mod tests {
                 burst_offline: 2.0,
                 unresolved: 4.0,
             }
+        );
+    }
+
+    #[test]
+    fn rejects_nonfinite_values_and_unrepresentable_poll_intervals() {
+        assert!(parse_f64("NaN", "offset").is_err());
+        assert!(parse_f64("inf", "offset").is_err());
+        assert!(parse_sources("^,*,1.2.3.4,1,1024,377,1,0,0,0").is_err());
+        assert!(parse_sources("^,*,1.2.3.4,1,-1075,377,1,0,0,0").is_err());
+    }
+
+    #[test]
+    fn rejects_colliding_source_labels() {
+        assert!(
+            parse_sources("^,*,1.2.3.4,1,10,377,1,0,0,0\n^,+,1.2.3.4,1,10,377,1,0,0,0",).is_err()
         );
     }
 

@@ -400,10 +400,7 @@ mod tests {
     use crate::schema;
     #[test]
     fn ndjson_is_compact_even_with_pretty_enabled() -> io::Result<()> {
-        let schema = schema::generate(
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../METRICS.md")),
-            false,
-        )?;
+        let schema = schema::generate(&schema::repository_test_root()?.join("METRICS.md"), false)?;
         let mut opts = Options::default();
         opts.sections.push("procfs".to_owned());
         opts.format = "ndjson".to_owned();
@@ -431,10 +428,7 @@ mod tests {
 
     #[test]
     fn byte_fields_split_bits_and_non_bytes() -> io::Result<()> {
-        let schema = schema::generate(
-            std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../METRICS.md")),
-            true,
-        )?;
+        let schema = schema::generate(&schema::repository_test_root()?.join("METRICS.md"), true)?;
         let mut opts = Options::default();
         opts.sections.push("procfs".to_owned());
         opts.enable(Switch::All);
