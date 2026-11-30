@@ -17,6 +17,7 @@ use crate::{
 use prometheus::GaugeVec;
 use std::sync::OnceLock;
 use std::time::Instant;
+use tokio::runtime::Handle;
 
 struct CollectorMetrics {
     duration_seconds: GaugeVec,
@@ -130,9 +131,9 @@ fn update_storage_and_memory(config: &AppConfig) {
     });
 }
 
-pub fn update_metrics(config: &AppConfig) {
+pub fn update_metrics(config: &AppConfig, runtime: &Handle) {
     run_if_enabled(config, Datasource::Systemd, || {
-        datasource_systemd::update_metrics(config)
+        datasource_systemd::update_metrics(config, runtime)
     });
     run_if_enabled(config, Datasource::Sccache, || {
         datasource_sccache::update_metrics(config)
