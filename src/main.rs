@@ -62,13 +62,17 @@ use crate::exposition::RenderError;
 use hyper::StatusCode;
 use prometheus::IntCounter;
 use std::{net::IpAddr, sync::Mutex, time::Instant};
-use tokio::task::spawn_blocking;
+use tokio::{sync::Semaphore, task::spawn_blocking};
 mod http_server;
 use std::sync::OnceLock;
 
 static METRICS_REQUESTS_TOTAL: OnceLock<IntCounter> = OnceLock::new();
 static METRICS_REQUESTS_DENIED_TOTAL: OnceLock<IntCounter> = OnceLock::new();
 static APP_CONFIG: OnceLock<AppConfig> = OnceLock::new();
+// Scrapes are serialized by SCRAPE_STATE, so queue async requests before
+// consuming blocking-pool threads. The blocking closure owns the permit even
+// if its requester disconnects.
+static SCRAPE_PERMIT: Semaphore = Semaphore::const_new(1);
 
 /// Serialises collection and exposition. Collectors reset their vecs and repopulate
 /// them, so rendering must not overlap a refresh. Overlapping requests are
@@ -122,8 +126,10 @@ fn app_config() -> &'static AppConfig {
     clippy::significant_drop_tightening,
     reason = "the scrape mutex must cover rendering so another refresh cannot reset metric vectors mid-encoding"
 )]
-fn refresh_and_render(render: fn() -> Result<String, RenderError>) -> Result<String, RenderError> {
-    let requested_at = Instant::now();
+fn refresh_and_render(
+    requested_at: Instant,
+    render: fn() -> Result<String, RenderError>,
+) -> Result<String, RenderError> {
     let mut state = SCRAPE_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -191,7 +197,17 @@ fn authorize_metrics_request(
 async fn collect_and_render(
     renderer: fn() -> Result<String, RenderError>,
 ) -> Result<String, (StatusCode, &'static str)> {
-    match spawn_blocking(move || refresh_and_render(renderer)).await {
+    let requested_at = Instant::now();
+    let permit = SCRAPE_PERMIT
+        .acquire()
+        .await
+        .map_err(|_| collection_failed())?;
+    match spawn_blocking(move || {
+        let _permit = permit;
+        refresh_and_render(requested_at, renderer)
+    })
+    .await
+    {
         Ok(Ok(body)) => Ok(body),
         Ok(Err(err)) => {
             eprintln!("Metrics rendering failed: {err}");
@@ -228,14 +244,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("Failed to start plugin socket: {error}");
         std::process::exit(78);
     }
-    if let Err(error) = push::start(config) {
+    let push_failure = push::start(config).unwrap_or_else(|error| {
         eprintln!("Failed to start active metrics push worker: {error}");
         std::process::exit(78);
-    }
+    });
     if runtime::debug_enabled() {
         eprintln!("Debug logging enabled.");
     }
-    http_server::serve(bind, tls).await?;
+    let server = http_server::serve(bind, tls);
+    if let Some(failure) = push_failure {
+        tokio::select! {
+            result = server => result?,
+            error = failure => {
+                let error = error.map_err(|_| std::io::Error::other(
+                    "active metrics push sampler stopped unexpectedly"
+                ))?;
+                return Err(error.into());
+            }
+        }
+    } else {
+        server.await?;
+    }
     Ok(())
 }
 

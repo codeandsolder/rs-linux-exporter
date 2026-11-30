@@ -1,3 +1,13 @@
+/// Convert an absolute source counter into an increment. A decrease denotes
+/// a source reset: count the observations from the new epoch instead of
+/// freezing the exported counter until it catches the old value.
+pub const fn monotonic_delta(previous: u64, current: u64) -> u64 {
+    match current.checked_sub(previous) {
+        Some(delta) => delta,
+        None => current,
+    }
+}
+
 /// Convert a kernel/user-space `u64` counter to Prometheus' sample value type.
 ///
 /// Prometheus samples are `f64`, so integers above 2^53 cannot be represented
@@ -37,6 +47,28 @@ impl<T> RegisterMetricResultExt<T> for Result<T, prometheus::Error> {
                 eprintln!("failed to register Prometheus metric {metric_name}: {error}");
                 std::process::exit(70);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::monotonic_delta;
+
+    #[test]
+    fn monotonic_delta_tracks_increments_resets_and_integer_limits() {
+        for (previous, current, expected) in [
+            (0, 0, 0),
+            (0, 10, 10),
+            (10, 10, 0),
+            (10, 15, 5),
+            (15, 3, 3),
+            (15, 0, 0),
+            (u64::MAX - 1, u64::MAX, 1),
+            (0, u64::MAX, u64::MAX),
+            (u64::MAX, 2, 2),
+        ] {
+            assert_eq!(monotonic_delta(previous, current), expected);
         }
     }
 }

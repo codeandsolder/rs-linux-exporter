@@ -80,6 +80,7 @@ fn run_journalctl(config: &AppConfig, args: &[&str]) -> Result<String, String> {
         4 * 1024 * 1024,
         "journalctl",
     )
+    .map_err(|error| error.to_string())
 }
 
 fn extract_cursor(output: &str) -> Option<String> {

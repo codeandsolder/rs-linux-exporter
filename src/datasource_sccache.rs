@@ -1,6 +1,6 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, Gauge, GaugeVec};
 use serde::Deserialize;
@@ -490,14 +490,6 @@ fn metrics() -> &'static SccacheMetrics {
     SCCACHE_METRICS.get_or_init(SccacheMetrics::new)
 }
 
-const fn monotonic_delta(previous: u64, current: u64) -> u64 {
-    if current >= previous {
-        current - previous
-    } else {
-        current
-    }
-}
-
 fn push_counter(
     snapshot: &mut Snapshot,
     family: CounterFamily,
@@ -744,6 +736,7 @@ fn run_sccache(config: &AppConfig, args: &[&str]) -> Result<String, String> {
         crate::subprocess::DEFAULT_MAX_OUTPUT_BYTES,
         "sccache command",
     )
+    .map_err(|error| error.to_string())
 }
 
 fn daemon_reachable(config: &AppConfig) -> Result<(), String> {
@@ -893,12 +886,6 @@ mod tests {
             .unwrap(),
             7_123_456_789
         );
-    }
-
-    #[test]
-    fn monotonic_delta_treats_counter_decrease_as_reset() {
-        assert_eq!(monotonic_delta(10, 14), 4);
-        assert_eq!(monotonic_delta(14, 3), 3);
     }
 
     #[test]

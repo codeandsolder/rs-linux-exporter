@@ -1,5 +1,5 @@
 use crate::collection::CollectionReport;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
 use crate::runtime::debug_enabled;
 use prometheus::Counter;
 use std::fs;
@@ -43,14 +43,6 @@ fn metrics() -> &'static KernelHungMetrics {
     METRICS.get_or_init(KernelHungMetrics::new)
 }
 
-const fn monotonic_delta(previous: u64, current: u64) -> u64 {
-    if current >= previous {
-        current - previous
-    } else {
-        current
-    }
-}
-
 fn parse_count(contents: &str) -> Result<u64, String> {
     contents
         .trim()
@@ -86,17 +78,11 @@ pub fn update_metrics() -> CollectionReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{monotonic_delta, parse_count};
+    use super::parse_count;
 
     #[test]
     fn parses_kernel_count() {
         assert_eq!(parse_count("5\n"), Ok(5));
         assert!(parse_count("nope\n").is_err());
-    }
-
-    #[test]
-    fn counter_reset_starts_a_new_monotonic_segment() {
-        assert_eq!(monotonic_delta(5, 8), 3);
-        assert_eq!(monotonic_delta(8, 2), 2);
     }
 }

@@ -1,6 +1,8 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_i64, prometheus_u64};
+use crate::metric_support::{
+    RegisterMetricResultExt, monotonic_delta, prometheus_i64, prometheus_u64,
+};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, Gauge, GaugeVec};
 use std::collections::BTreeMap;
@@ -141,13 +143,12 @@ fn set_hit_ratio(metric: &GaugeVec, cache: &str, hits: Option<u64>, misses: Opti
     let (Some(hits), Some(misses)) = (hits, misses) else {
         return;
     };
-    let total = hits.saturating_add(misses);
-    if total == 0 {
+    let hits = prometheus_u64(hits);
+    let total = hits + prometheus_u64(misses);
+    if total == 0.0 {
         return;
     }
-    metric
-        .with_label_values(&[cache])
-        .set(prometheus_u64(hits) / prometheus_u64(total));
+    metric.with_label_values(&[cache]).set(hits / total);
 }
 
 fn update_access_counters(
@@ -181,11 +182,7 @@ fn update_access_counters(
             continue;
         };
         let old = previous.insert(field, current).unwrap_or(0);
-        let delta = if current >= old {
-            current - old
-        } else {
-            current
-        };
+        let delta = monotonic_delta(old, current);
         metrics
             .accesses_total
             .with_label_values(&[field])
@@ -357,6 +354,7 @@ fn run_zpool(args: &[&str], description: &str) -> Result<String, String> {
         2 * 1024 * 1024,
         description,
     )
+    .map_err(|error| error.to_string())
 }
 
 fn parse_pool_list(metrics: &ZpoolMetrics, output: &str) -> Result<(), String> {
@@ -605,5 +603,7 @@ mod tests {
         .unwrap();
         set_hit_ratio(&gauge, "arc", Some(90), Some(10));
         assert!((gauge.with_label_values(&["arc"]).get() - 0.9).abs() < f64::EPSILON);
+        set_hit_ratio(&gauge, "arc", Some(u64::MAX), Some(u64::MAX));
+        assert!((gauge.with_label_values(&["arc"]).get() - 0.5).abs() < f64::EPSILON);
     }
 }
