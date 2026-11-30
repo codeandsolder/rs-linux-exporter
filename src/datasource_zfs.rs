@@ -143,13 +143,12 @@ fn set_hit_ratio(metric: &GaugeVec, cache: &str, hits: Option<u64>, misses: Opti
     let (Some(hits), Some(misses)) = (hits, misses) else {
         return;
     };
-    let total = hits.saturating_add(misses);
-    if total == 0 {
+    let hits = prometheus_u64(hits);
+    let total = hits + prometheus_u64(misses);
+    if total == 0.0 {
         return;
     }
-    metric
-        .with_label_values(&[cache])
-        .set(prometheus_u64(hits) / prometheus_u64(total));
+    metric.with_label_values(&[cache]).set(hits / total);
 }
 
 fn update_access_counters(
@@ -603,5 +602,7 @@ mod tests {
         .unwrap();
         set_hit_ratio(&gauge, "arc", Some(90), Some(10));
         assert!((gauge.with_label_values(&["arc"]).get() - 0.9).abs() < f64::EPSILON);
+        set_hit_ratio(&gauge, "arc", Some(u64::MAX), Some(u64::MAX));
+        assert!((gauge.with_label_values(&["arc"]).get() - 0.5).abs() < f64::EPSILON);
     }
 }

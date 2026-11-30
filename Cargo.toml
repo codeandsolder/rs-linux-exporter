@@ -18,12 +18,12 @@ bytes = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
 # Keep both BTLS revisions identical to the Wreq revision selected by lurkmoar.
 btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416", features = ["static-cxx-runtime"] }
 tokio-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416" }
 netlink-bindings = { version = "0.3.5", features = ["conntrack"] }
-rustix = { version = "1.1", features = ["fs", "net", "system"] }
+rustix = { version = "1.1", features = ["event", "fs", "net", "process", "system"] }
 toml = "1.0.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
@@ -43,7 +43,6 @@ lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 hyper = { version = "1", features = ["client"] }
 tempfile = "3"
-tokio = { version = "1", features = ["sync"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

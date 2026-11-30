@@ -350,7 +350,7 @@ idempotent enough without sender-side transactional state.
 }
 ```
 
-Metric families are exported as `<plugin>_<name>` (for example `searxrs2_requests_total`). Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family, and stale snapshots disappear after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible so missing publishers are observable.
+Metric families are exported as `<plugin>_<name>` (for example `searxrs2_requests_total`). Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family (the JSON exposition keys `_name_` and `_value_` are reserved), and stale snapshots disappear after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible so missing publishers are observable.
 
 This is intentionally not shared-memory IPC: metric snapshots are tiny and infrequent, while Unix sockets give a simpler failure and permission model. Plugins never execute on the Prometheus scrape path.
 

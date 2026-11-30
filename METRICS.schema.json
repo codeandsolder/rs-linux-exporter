@@ -2995,6 +2995,16 @@
       ]
     },
     {
+      "name": "numa_node_hugepages",
+      "group": "numa",
+      "type": "GaugeVec",
+      "description": "NUMA node huge page counts",
+      "labels": [
+        "node",
+        "type"
+      ]
+    },
+    {
       "name": "numa_node_stat_pages",
       "group": "numa",
       "type": "GaugeVec",
@@ -3676,6 +3686,7 @@
       "metrics": [
         "numa_node_count",
         "numa_node_memory_bytes",
+        "numa_node_hugepages",
         "numa_node_stat_pages"
       ]
     },

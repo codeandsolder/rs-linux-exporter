@@ -18,7 +18,14 @@ impl fmt::Display for RenderError {
     }
 }
 
-impl std::error::Error for RenderError {}
+impl std::error::Error for RenderError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Prometheus(error) => Some(error),
+            Self::Json(error) => Some(error),
+        }
+    }
+}
 
 fn push_json_sample(
     samples: &mut Vec<serde_json::Map<String, JsonValue>>,

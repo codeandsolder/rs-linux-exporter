@@ -396,6 +396,7 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 |---|---|---|
 | `numa_node_count` | Gauge | Number of NUMA nodes |
 | `numa_node_memory_bytes` | GaugeVec | NUMA node memory information in bytes |
+| `numa_node_hugepages` | GaugeVec | NUMA node huge page counts |
 | `numa_node_stat_pages` | GaugeVec | NUMA node hit/miss statistics in pages |
 
 ## nvme
@@ -1364,6 +1365,7 @@ Common section prefixes include:
 `mdraid_array_degraded`: `array`
 `mdraid_array_sync_progress`: `array`, `action`
 `numa_node_memory_bytes`: `node`, `type`
+`numa_node_hugepages`: `node`, `type`
 `numa_node_stat_pages`: `node`, `type`
 `nvme_info`: `device`, `model`, `serial`, `firmware_rev`
 `nvme_state`: `device`, `state`
