@@ -397,6 +397,8 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `hwmon_temperature_threshold_celsius` | GaugeVec | Hardware monitor temperature threshold in Celsius |
 | `hwmon_alarm` | GaugeVec | Hardware monitor alarm state (1 = asserted) |
 
+The hwmon chip label identifies the driver name; chip_id is the canonical sysfs path (including its kernel-assigned hwmon index). The sensor label is the kernel-provided human-readable label when available; sensor_id is the exact ABI channel, such as temp1 or in0. These identities prevent duplicate driver and channel labels from overwriting one another.
+
 ## ipmi
 
 | Metric | Type | Description |

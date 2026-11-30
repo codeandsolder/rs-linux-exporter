@@ -108,36 +108,6 @@ fn get_sensor_label(hwmon_dir: &Path, sensor_id: &str, report: &mut CollectionRe
     }
 }
 
-fn sensor_index<'a>(file_name: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
-    file_name
-        .strip_prefix(prefix)
-        .and_then(|value| value.strip_suffix(suffix))
-        .filter(|index| !index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit()))
-}
-
-fn temperature_threshold_kind(file_name: &str) -> Option<(&str, &str)> {
-    const KINDS: &[&str] = &["min", "max", "crit", "lcrit", "emergency"];
-    let rest = file_name.strip_prefix("temp")?;
-    let split = rest.find('_')?;
-    let (index, suffix) = rest.split_at(split);
-    let kind = suffix.strip_prefix('_')?;
-    (!index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit()) && KINDS.contains(&kind))
-        .then_some((index, kind))
-}
-
-fn alarm_parts(file_name: &str) -> Option<(&str, &str)> {
-    let stem = file_name.strip_suffix("_alarm")?;
-    for prefix in ["temp", "fan", "in", "power", "curr", "freq"] {
-        if let Some(index) = stem.strip_prefix(prefix)
-            && !index.is_empty()
-            && index.chars().all(|ch| ch.is_ascii_digit())
-        {
-            return Some((prefix, index));
-        }
-    }
-    None
-}
-
 enum Measurement<'a> {
     Input { metric: &'a GaugeVec, divisor: f64 },
     Threshold(&'a str),
@@ -147,29 +117,32 @@ enum Measurement<'a> {
 fn classify<'a>(
     metrics: &'a HwmonMetrics,
     file_name: &'a str,
-) -> Option<(String, Measurement<'a>)> {
-    // ABI-defined units at the kernel boundary.
-    let inputs = [
-        ("temp", &metrics.temperature_celsius, 1_000.0),
-        ("fan", &metrics.fan_rpm, 1.0),
-        ("in", &metrics.voltage_volts, 1_000.0),
-        ("power", &metrics.power_watts, 1_000_000.0),
-        ("curr", &metrics.current_amps, 1_000.0),
-        ("freq", &metrics.frequency_hertz, 1.0),
-    ];
-    for (prefix, metric, divisor) in inputs {
-        if let Some(index) = sensor_index(file_name, prefix, "_input") {
-            return Some((
-                format!("{prefix}{index}"),
-                Measurement::Input { metric, divisor },
-            ));
+) -> Option<(&'a str, Measurement<'a>)> {
+    let (sensor_id, attribute) = file_name.split_once('_')?;
+    let prefix = sensor_id.trim_end_matches(|ch: char| ch.is_ascii_digit());
+    if prefix.len() == sensor_id.len() {
+        return None;
+    }
+    // ABI-defined units at the kernel boundary. The channel identity borrows
+    // directly from the discovered filename rather than formatting a new one.
+    let (metric, divisor) = match prefix {
+        "temp" => (&metrics.temperature_celsius, 1_000.0),
+        "fan" => (&metrics.fan_rpm, 1.0),
+        "in" => (&metrics.voltage_volts, 1_000.0),
+        "power" => (&metrics.power_watts, 1_000_000.0),
+        "curr" => (&metrics.current_amps, 1_000.0),
+        "freq" => (&metrics.frequency_hertz, 1.0),
+        _ => return None,
+    };
+    let measurement = match attribute {
+        "input" => Measurement::Input { metric, divisor },
+        "alarm" => Measurement::Alarm(prefix),
+        "min" | "max" | "crit" | "lcrit" | "emergency" if prefix == "temp" => {
+            Measurement::Threshold(attribute)
         }
-    }
-    if let Some((index, kind)) = temperature_threshold_kind(file_name) {
-        return Some((format!("temp{index}"), Measurement::Threshold(kind)));
-    }
-    alarm_parts(file_name)
-        .map(|(prefix, index)| (format!("{prefix}{index}"), Measurement::Alarm(prefix)))
+        _ => return None,
+    };
+    Some((sensor_id, measurement))
 }
 
 fn update_hwmon_device(metrics: &HwmonMetrics, hwmon_dir: &Path) -> CollectionReport {
@@ -199,13 +172,8 @@ fn update_hwmon_device(metrics: &HwmonMetrics, hwmon_dir: &Path) -> CollectionRe
             report.record_error();
             continue;
         };
-        let label = get_sensor_label(hwmon_dir, &sensor_id, &mut report);
-        let labels = [
-            chip_name.as_str(),
-            chip_id,
-            label.as_str(),
-            sensor_id.as_str(),
-        ];
+        let label = get_sensor_label(hwmon_dir, sensor_id, &mut report);
+        let labels = [chip_name.as_str(), chip_id, label.as_str(), sensor_id];
         match measurement {
             Measurement::Input { metric, divisor } => metric
                 .with_label_values(&labels)
@@ -394,16 +362,29 @@ mod tests {
     }
 
     #[test]
-    fn helper_parsers_reject_lookalikes() {
-        assert_eq!(sensor_index("freq1_input", "freq", "_input"), Some("1"));
-        assert_eq!(sensor_index("frequency_input", "freq", "_input"), None);
-        assert_eq!(
-            temperature_threshold_kind("temp2_crit"),
-            Some(("2", "crit"))
-        );
-        assert_eq!(temperature_threshold_kind("temp_crit"), None);
-        assert_eq!(temperature_threshold_kind("temp2_offset"), None);
-        assert_eq!(alarm_parts("fan3_alarm"), Some(("fan", "3")));
-        assert_eq!(alarm_parts("intrusion0_alarm"), None);
+    fn classifier_rejects_lookalikes() {
+        let metrics = HwmonMetrics::new(&Registry::new());
+        assert!(matches!(
+            classify(&metrics, "freq1_input"),
+            Some(("freq1", Measurement::Input { .. }))
+        ));
+        assert!(matches!(
+            classify(&metrics, "temp2_crit"),
+            Some(("temp2", Measurement::Threshold("crit")))
+        ));
+        assert!(matches!(
+            classify(&metrics, "fan3_alarm"),
+            Some(("fan3", Measurement::Alarm("fan")))
+        ));
+        for name in [
+            "frequency_input",
+            "temp_crit",
+            "temp2_offset",
+            "intrusion0_alarm",
+            "temp1a2_input",
+            "fan1_crit",
+        ] {
+            assert!(classify(&metrics, name).is_none(), "{name}");
+        }
     }
 }
