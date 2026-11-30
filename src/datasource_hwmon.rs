@@ -2,10 +2,10 @@ use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_i64;
 use crate::sysfs::{read_i64, read_trimmed};
-use prometheus::GaugeVec;
-use std::fs;
+use prometheus::{GaugeVec, Registry};
 use std::path::Path;
 use std::sync::OnceLock;
+use std::{fs, io};
 
 struct HwmonMetrics {
     temperature_celsius: GaugeVec,
@@ -19,61 +19,69 @@ struct HwmonMetrics {
 }
 
 impl HwmonMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            temperature_celsius: prometheus::register_gauge_vec!(
+            temperature_celsius: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_temperature_celsius",
                 "Hardware monitor temperature sensor reading in Celsius",
-                &["chip", "sensor"]
+                &["chip", "chip_id", "sensor", "sensor_id"],
+                registry
             )
             .or_exit("hwmon_temperature_celsius"),
 
-            fan_rpm: prometheus::register_gauge_vec!(
+            fan_rpm: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_fan_rpm",
                 "Hardware monitor fan speed in RPM",
-                &["chip", "sensor"]
+                &["chip", "chip_id", "sensor", "sensor_id"],
+                registry
             )
             .or_exit("hwmon_fan_rpm"),
 
-            voltage_volts: prometheus::register_gauge_vec!(
+            voltage_volts: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_voltage_volts",
                 "Hardware monitor voltage reading in Volts",
-                &["chip", "sensor"]
+                &["chip", "chip_id", "sensor", "sensor_id"],
+                registry
             )
             .or_exit("hwmon_voltage_volts"),
 
-            power_watts: prometheus::register_gauge_vec!(
+            power_watts: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_power_watts",
                 "Hardware monitor power reading in Watts",
-                &["chip", "sensor"]
+                &["chip", "chip_id", "sensor", "sensor_id"],
+                registry
             )
             .or_exit("hwmon_power_watts"),
 
-            current_amps: prometheus::register_gauge_vec!(
+            current_amps: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_current_amps",
                 "Hardware monitor current reading in Amps",
-                &["chip", "sensor"]
+                &["chip", "chip_id", "sensor", "sensor_id"],
+                registry
             )
             .or_exit("hwmon_current_amps"),
 
-            frequency_hertz: prometheus::register_gauge_vec!(
+            frequency_hertz: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_frequency_hertz",
                 "Hardware monitor frequency sensor reading in Hertz",
-                &["chip", "sensor"]
+                &["chip", "chip_id", "sensor", "sensor_id"],
+                registry
             )
             .or_exit("hwmon_frequency_hertz"),
 
-            temperature_threshold_celsius: prometheus::register_gauge_vec!(
+            temperature_threshold_celsius: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_temperature_threshold_celsius",
                 "Hardware monitor temperature threshold in Celsius",
-                &["chip", "sensor", "threshold"]
+                &["chip", "chip_id", "sensor", "sensor_id", "threshold"],
+                registry
             )
             .or_exit("hwmon_temperature_threshold_celsius"),
 
-            alarm: prometheus::register_gauge_vec!(
+            alarm: prometheus::register_gauge_vec_with_registry!(
                 "hwmon_alarm",
                 "Hardware monitor alarm state (1 = asserted)",
-                &["chip", "sensor", "kind"]
+                &["chip", "chip_id", "sensor", "sensor_id", "kind"],
+                registry
             )
             .or_exit("hwmon_alarm"),
         }
@@ -83,12 +91,21 @@ impl HwmonMetrics {
 static HWMON_METRICS: OnceLock<HwmonMetrics> = OnceLock::new();
 
 fn metrics() -> &'static HwmonMetrics {
-    HWMON_METRICS.get_or_init(HwmonMetrics::new)
+    HWMON_METRICS.get_or_init(|| HwmonMetrics::new(prometheus::default_registry()))
 }
 
-fn get_sensor_label(hwmon_dir: &Path, sensor_type: &str, index: &str) -> String {
-    let label_path = hwmon_dir.join(format!("{sensor_type}_{index}_label"));
-    read_trimmed(&label_path).unwrap_or_else(|| format!("{sensor_type}_{index}"))
+fn get_sensor_label(hwmon_dir: &Path, sensor_id: &str, report: &mut CollectionReport) -> String {
+    // Linux's hwmon ABI uses temp1_label, in0_label, etc. There is no
+    // underscore between the sensor type and its channel number.
+    match fs::read_to_string(hwmon_dir.join(format!("{sensor_id}_label"))) {
+        Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+        Ok(_) => sensor_id.to_owned(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => sensor_id.to_owned(),
+        Err(_) => {
+            report.record_error();
+            sensor_id.to_owned()
+        }
+    }
 }
 
 fn sensor_index<'a>(file_name: &'a str, prefix: &str, suffix: &str) -> Option<&'a str> {
@@ -104,7 +121,8 @@ fn temperature_threshold_kind(file_name: &str) -> Option<(&str, &str)> {
     let split = rest.find('_')?;
     let (index, suffix) = rest.split_at(split);
     let kind = suffix.strip_prefix('_')?;
-    (index.chars().all(|ch| ch.is_ascii_digit()) && KINDS.contains(&kind)).then_some((index, kind))
+    (!index.is_empty() && index.chars().all(|ch| ch.is_ascii_digit()) && KINDS.contains(&kind))
+        .then_some((index, kind))
 }
 
 fn alarm_parts(file_name: &str) -> Option<(&str, &str)> {
@@ -120,145 +138,133 @@ fn alarm_parts(file_name: &str) -> Option<(&str, &str)> {
     None
 }
 
-fn update_hwmon_device(hwmon_dir: &Path) {
-    let Some(chip_name) = read_trimmed(&hwmon_dir.join("name")) else {
-        return;
-    };
+enum Measurement<'a> {
+    Input { metric: &'a GaugeVec, divisor: f64 },
+    Threshold(&'a str),
+    Alarm(&'a str),
+}
 
+fn classify<'a>(
+    metrics: &'a HwmonMetrics,
+    file_name: &'a str,
+) -> Option<(String, Measurement<'a>)> {
+    // ABI-defined units at the kernel boundary.
+    let inputs = [
+        ("temp", &metrics.temperature_celsius, 1_000.0),
+        ("fan", &metrics.fan_rpm, 1.0),
+        ("in", &metrics.voltage_volts, 1_000.0),
+        ("power", &metrics.power_watts, 1_000_000.0),
+        ("curr", &metrics.current_amps, 1_000.0),
+        ("freq", &metrics.frequency_hertz, 1.0),
+    ];
+    for (prefix, metric, divisor) in inputs {
+        if let Some(index) = sensor_index(file_name, prefix, "_input") {
+            return Some((
+                format!("{prefix}{index}"),
+                Measurement::Input { metric, divisor },
+            ));
+        }
+    }
+    if let Some((index, kind)) = temperature_threshold_kind(file_name) {
+        return Some((format!("temp{index}"), Measurement::Threshold(kind)));
+    }
+    alarm_parts(file_name)
+        .map(|(prefix, index)| (format!("{prefix}{index}"), Measurement::Alarm(prefix)))
+}
+
+fn update_hwmon_device(metrics: &HwmonMetrics, hwmon_dir: &Path) -> CollectionReport {
+    let Some(chip_name) = read_trimmed(&hwmon_dir.join("name")).filter(|name| !name.is_empty())
+    else {
+        return CollectionReport::error();
+    };
+    let Some(chip_id) = hwmon_dir.to_str() else {
+        return CollectionReport::error();
+    };
     let Ok(entries) = fs::read_dir(hwmon_dir) else {
-        return;
+        return CollectionReport::error();
     };
-
-    let metrics = metrics();
-
-    for entry in entries.flatten() {
+    let mut report = CollectionReport::success();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            report.record_error();
+            continue;
+        };
         let Ok(file_name) = entry.file_name().into_string() else {
             continue;
         };
-
-        // Temperature sensors: temp[1-*]_input (millidegrees Celsius)
-        if file_name.starts_with("temp") && file_name.ends_with("_input") {
-            let index = &file_name[4..file_name.len() - 6];
-            if let Some(millidegrees) = read_i64(&entry.path()) {
-                let label = get_sensor_label(hwmon_dir, "temp", index);
-                metrics
-                    .temperature_celsius
-                    .with_label_values(&[&chip_name, &label])
-                    .set(prometheus_i64(millidegrees) / 1000.0);
-            }
-        }
-        // Fan sensors: fan[1-*]_input (RPM)
-        else if file_name.starts_with("fan") && file_name.ends_with("_input") {
-            let index = &file_name[3..file_name.len() - 6];
-            if let Some(rpm) = read_i64(&entry.path()) {
-                let label = get_sensor_label(hwmon_dir, "fan", index);
-                metrics
-                    .fan_rpm
-                    .with_label_values(&[&chip_name, &label])
-                    .set(prometheus_i64(rpm));
-            }
-        }
-        // Voltage sensors: in[0-*]_input (millivolts)
-        else if file_name.starts_with("in") && file_name.ends_with("_input") {
-            let index = &file_name[2..file_name.len() - 6];
-            if index.chars().all(|c| c.is_ascii_digit())
-                && let Some(millivolts) = read_i64(&entry.path())
-            {
-                let label = get_sensor_label(hwmon_dir, "in", index);
-                metrics
-                    .voltage_volts
-                    .with_label_values(&[&chip_name, &label])
-                    .set(prometheus_i64(millivolts) / 1000.0);
-            }
-        }
-        // Power sensors: power[1-*]_input (microwatts)
-        else if file_name.starts_with("power") && file_name.ends_with("_input") {
-            let index = &file_name[5..file_name.len() - 6];
-            if let Some(microwatts) = read_i64(&entry.path()) {
-                let label = get_sensor_label(hwmon_dir, "power", index);
-                metrics
-                    .power_watts
-                    .with_label_values(&[&chip_name, &label])
-                    .set(prometheus_i64(microwatts) / 1_000_000.0);
-            }
-        }
-        // Current sensors: curr[1-*]_input (milliamps)
-        else if file_name.starts_with("curr") && file_name.ends_with("_input") {
-            let index = &file_name[4..file_name.len() - 6];
-            if let Some(milliamps) = read_i64(&entry.path()) {
-                let label = get_sensor_label(hwmon_dir, "curr", index);
-                metrics
-                    .current_amps
-                    .with_label_values(&[&chip_name, &label])
-                    .set(prometheus_i64(milliamps) / 1000.0);
-            }
-        }
-        // Frequency sensors: freq[1-*]_input (Hz)
-        else if let Some(index) = sensor_index(&file_name, "freq", "_input") {
-            if let Some(hertz) = read_i64(&entry.path()) {
-                let label = get_sensor_label(hwmon_dir, "freq", index);
-                metrics
-                    .frequency_hertz
-                    .with_label_values(&[&chip_name, &label])
-                    .set(prometheus_i64(hertz));
-            }
-        }
-        // Temperature threshold files such as temp1_max/temp1_crit (millidegrees Celsius)
-        else if let Some((index, kind)) = temperature_threshold_kind(&file_name) {
-            if let Some(millidegrees) = read_i64(&entry.path()) {
-                let label = get_sensor_label(hwmon_dir, "temp", index);
-                metrics
-                    .temperature_threshold_celsius
-                    .with_label_values(&[&chip_name, &label, kind])
-                    .set(prometheus_i64(millidegrees) / 1000.0);
-            }
-        }
-        // Common hwmon *_alarm attributes are boolean integer values.
-        else if let Some((sensor_type, index)) = alarm_parts(&file_name)
-            && let Some(value) = read_i64(&entry.path())
-        {
-            let label = get_sensor_label(hwmon_dir, sensor_type, index);
-            metrics
+        let Some((sensor_id, measurement)) = classify(metrics, &file_name) else {
+            continue;
+        };
+        let Some(value) = read_i64(&entry.path()) else {
+            report.record_error();
+            continue;
+        };
+        let label = get_sensor_label(hwmon_dir, &sensor_id, &mut report);
+        let labels = [
+            chip_name.as_str(),
+            chip_id,
+            label.as_str(),
+            sensor_id.as_str(),
+        ];
+        match measurement {
+            Measurement::Input { metric, divisor } => metric
+                .with_label_values(&labels)
+                .set(prometheus_i64(value) / divisor),
+            Measurement::Threshold(kind) => metrics
+                .temperature_threshold_celsius
+                .with_label_values(&[labels[0], labels[1], labels[2], labels[3], kind])
+                .set(prometheus_i64(value) / 1_000.0),
+            Measurement::Alarm(kind) => metrics
                 .alarm
-                .with_label_values(&[&chip_name, &label, sensor_type])
-                .set(if value == 0 { 0.0 } else { 1.0 });
+                .with_label_values(&[labels[0], labels[1], labels[2], labels[3], kind])
+                .set(f64::from(value != 0)),
         }
     }
+    report
 }
 
 pub fn update_metrics() -> CollectionReport {
-    update_metrics_from_path(Path::new("/sys/class/hwmon"))
+    update_metrics_from_path(metrics(), Path::new("/sys/class/hwmon"))
 }
 
-fn update_metrics_from_path(base: &Path) -> CollectionReport {
+fn update_metrics_from_path(metrics: &HwmonMetrics, base: &Path) -> CollectionReport {
     // Chips and sensors disappear when a module is unloaded or a device is
     // unplugged; clear first so an unreadable directory cannot freeze them.
-    let metrics = metrics();
-    metrics.temperature_celsius.reset();
-    metrics.fan_rpm.reset();
-    metrics.voltage_volts.reset();
-    metrics.power_watts.reset();
-    metrics.current_amps.reset();
-    metrics.frequency_hertz.reset();
-    metrics.temperature_threshold_celsius.reset();
-    metrics.alarm.reset();
-
+    for family in [
+        &metrics.temperature_celsius,
+        &metrics.fan_rpm,
+        &metrics.voltage_volts,
+        &metrics.power_watts,
+        &metrics.current_amps,
+        &metrics.frequency_hertz,
+        &metrics.temperature_threshold_celsius,
+        &metrics.alarm,
+    ] {
+        family.reset();
+    }
     let Ok(entries) = fs::read_dir(base) else {
         return CollectionReport::error();
     };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() || path.is_symlink() {
-            // Resolve symlinks to get the actual hwmon directory
-            let Ok(resolved) = fs::canonicalize(&path) else {
-                continue;
-            };
-            update_hwmon_device(&resolved);
+    let mut report = CollectionReport::success();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            report.record_error();
+            continue;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.strip_prefix("hwmon").is_some_and(|index| {
+            !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            continue;
         }
+        let Ok(resolved) = fs::canonicalize(entry.path()) else {
+            report.record_error();
+            continue;
+        };
+        report.merge(update_hwmon_device(metrics, &resolved));
     }
-
-    CollectionReport::success()
+    report
 }
 
 #[cfg(test)]
@@ -274,99 +280,117 @@ mod tests {
     }
 
     #[test]
-    fn test_read_value_parses_integer() {
+    fn correct_kernel_label_names_and_distinct_chip_and_channel_identity() {
         let dir = TempDir::new().unwrap();
-        let file = dir.path().join("temp1_input");
-        fs::write(&file, "45000\n").unwrap();
-        assert_eq!(read_i64(&file), Some(45000));
+        let registry = Registry::new();
+        let metrics = HwmonMetrics::new(&registry);
+        let first = create_mock_hwmon(dir.path(), "hwmon0", "coretemp");
+        let second = create_mock_hwmon(dir.path(), "hwmon1", "coretemp");
+        for (chip, channel, value) in [
+            (&first, "temp1", "42000"),
+            (&first, "temp2", "43000"),
+            (&second, "temp1", "44000"),
+        ] {
+            fs::write(chip.join(format!("{channel}_input")), value).unwrap();
+            fs::write(chip.join(format!("{channel}_label")), "Core 0\n").unwrap();
+        }
+        assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
+        let first_id = first.canonicalize().unwrap();
+        let second_id = second.canonicalize().unwrap();
+        for (chip, channel, expected) in [
+            (&first_id, "temp1", 42.0),
+            (&first_id, "temp2", 43.0),
+            (&second_id, "temp1", 44.0),
+        ] {
+            assert_eq!(
+                metrics
+                    .temperature_celsius
+                    .with_label_values(&["coretemp", chip.to_str().unwrap(), "Core 0", channel])
+                    .get(),
+                expected
+            );
+        }
+        let families = registry.gather();
+        let temperatures = families
+            .iter()
+            .find(|family| family.name() == "hwmon_temperature_celsius")
+            .unwrap();
+        assert_eq!(temperatures.get_metric().len(), 3);
     }
 
     #[test]
-    fn test_read_value_handles_invalid() {
+    fn measurements_use_kernel_units_and_report_bad_discovered_attributes() {
         let dir = TempDir::new().unwrap();
-        let file = dir.path().join("temp1_input");
-        fs::write(&file, "not_a_number\n").unwrap();
-        assert_eq!(read_i64(&file), None);
+        let metrics = HwmonMetrics::new(&Registry::new());
+        let hwmon = create_mock_hwmon(dir.path(), "hwmon0", "test");
+        for (name, value) in [
+            ("temp1_input", "45000"),
+            ("fan1_input", "1200"),
+            ("in0_input", "-1200"),
+            ("power1_input", "2500000"),
+            ("curr1_input", "-100"),
+            ("freq1_input", "1230000000"),
+            ("temp1_max", "95000"),
+            ("temp1_alarm", "1"),
+            ("temp2_input", "bad"),
+            ("temperature_input", "999"),
+            ("temp_input", "999"),
+        ] {
+            fs::write(hwmon.join(name), value).unwrap();
+        }
+        let report = update_metrics_from_path(&metrics, dir.path());
+        assert_eq!(report.error_count(), 1);
+        let id = hwmon.canonicalize().unwrap();
+        let chip = id.to_str().unwrap();
+        for (metric, channel, expected) in [
+            (&metrics.temperature_celsius, "temp1", 45.0),
+            (&metrics.fan_rpm, "fan1", 1200.0),
+            (&metrics.voltage_volts, "in0", -1.2),
+            (&metrics.power_watts, "power1", 2.5),
+            (&metrics.current_amps, "curr1", -0.1),
+            (&metrics.frequency_hertz, "freq1", 1_230_000_000.0),
+        ] {
+            assert!(
+                (metric
+                    .with_label_values(&["test", chip, channel, channel])
+                    .get()
+                    - expected)
+                    .abs()
+                    < f64::EPSILON
+            );
+        }
+        assert_eq!(
+            metrics
+                .temperature_threshold_celsius
+                .with_label_values(&["test", chip, "temp1", "temp1", "max"])
+                .get(),
+            95.0
+        );
+        assert_eq!(
+            metrics
+                .alarm
+                .with_label_values(&["test", chip, "temp1", "temp1", "temp"])
+                .get(),
+            1.0
+        );
+        fs::remove_dir_all(hwmon).unwrap();
+        assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
+        assert!(
+            prometheus::core::Collector::collect(&metrics.temperature_celsius)[0]
+                .get_metric()
+                .is_empty()
+        );
     }
 
     #[test]
-    fn test_read_string_trims_whitespace() {
+    fn missing_required_chip_name_is_not_success() {
         let dir = TempDir::new().unwrap();
-        let file = dir.path().join("name");
-        fs::write(&file, "  coretemp  \n").unwrap();
-        assert_eq!(read_trimmed(&file), Some("coretemp".to_string()));
-    }
-
-    #[test]
-    fn test_get_sensor_label_with_label_file() {
-        let dir = TempDir::new().unwrap();
-        fs::write(dir.path().join("temp_1_label"), "Core 0\n").unwrap();
-        assert_eq!(get_sensor_label(dir.path(), "temp", "1"), "Core 0");
-    }
-
-    #[test]
-    fn test_get_sensor_label_fallback() {
-        let dir = TempDir::new().unwrap();
-        // No label file exists
-        assert_eq!(get_sensor_label(dir.path(), "temp", "1"), "temp_1");
-    }
-
-    #[test]
-    fn test_update_hwmon_device_with_temp_sensor() {
-        let dir = TempDir::new().unwrap();
-        let hwmon = create_mock_hwmon(dir.path(), "hwmon0", "coretemp");
-        fs::write(hwmon.join("temp1_input"), "45000\n").unwrap();
-
-        // Should not panic
-        update_hwmon_device(&hwmon);
-    }
-
-    #[test]
-    fn test_update_hwmon_device_with_fan_sensor() {
-        let dir = TempDir::new().unwrap();
-        let hwmon = create_mock_hwmon(dir.path(), "hwmon0", "nct6775");
-        fs::write(hwmon.join("fan1_input"), "1200\n").unwrap();
-
-        update_hwmon_device(&hwmon);
-    }
-
-    #[test]
-    fn test_update_hwmon_device_with_voltage_sensor() {
-        let dir = TempDir::new().unwrap();
-        let hwmon = create_mock_hwmon(dir.path(), "hwmon0", "nct6775");
-        fs::write(hwmon.join("in0_input"), "1200\n").unwrap();
-
-        update_hwmon_device(&hwmon);
-    }
-
-    #[test]
-    fn test_update_hwmon_device_skips_without_name() {
-        let dir = TempDir::new().unwrap();
-        let hwmon = dir.path().join("hwmon0");
-        fs::create_dir_all(&hwmon).unwrap();
-        // No "name" file
-        fs::write(hwmon.join("temp1_input"), "45000\n").unwrap();
-
-        // Should return early without panicking
-        update_hwmon_device(&hwmon);
-    }
-
-    #[test]
-    fn test_update_metrics_from_path_handles_empty_dir() {
-        let dir = TempDir::new().unwrap();
-        // Empty directory - should not panic
-        assert!(update_metrics_from_path(dir.path()).is_success());
-    }
-
-    #[test]
-    fn test_update_hwmon_device_with_frequency_threshold_and_alarm() {
-        let dir = TempDir::new().unwrap();
-        let hwmon = create_mock_hwmon(dir.path(), "hwmon0", "amdgpu");
-        fs::write(hwmon.join("freq1_input"), "1230000000\n").unwrap();
-        fs::write(hwmon.join("freq1_label"), "sclk\n").unwrap();
-        fs::write(hwmon.join("temp1_max"), "95000\n").unwrap();
-        fs::write(hwmon.join("temp1_alarm"), "1\n").unwrap();
-        update_hwmon_device(&hwmon);
+        let metrics = HwmonMetrics::new(&Registry::new());
+        fs::create_dir(dir.path().join("hwmon0")).unwrap();
+        assert_eq!(
+            update_metrics_from_path(&metrics, dir.path()).error_count(),
+            1
+        );
     }
 
     #[test]
@@ -377,6 +401,7 @@ mod tests {
             temperature_threshold_kind("temp2_crit"),
             Some(("2", "crit"))
         );
+        assert_eq!(temperature_threshold_kind("temp_crit"), None);
         assert_eq!(temperature_threshold_kind("temp2_offset"), None);
         assert_eq!(alarm_parts("fan3_alarm"), Some(("fan", "3")));
         assert_eq!(alarm_parts("intrusion0_alarm"), None);

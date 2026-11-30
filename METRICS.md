@@ -595,11 +595,11 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 
 ### amdgpu_dpm_clock_hz labels: `card`, `domain`
 
-### hwmon_frequency_hertz labels: `chip`, `sensor`
+### hwmon_frequency_hertz labels: `chip`, `chip_id`, `sensor`, `sensor_id`
 
-### hwmon_temperature_threshold_celsius labels: `chip`, `sensor`, `threshold`
+### hwmon_temperature_threshold_celsius labels: `chip`, `chip_id`, `sensor`, `sensor_id`, `threshold`
 
-### hwmon_alarm labels: `chip`, `sensor`, `kind`
+### hwmon_alarm labels: `chip`, `chip_id`, `sensor`, `sensor_id`, `kind`
 
 ### laptop_lid_closed labels: `lid`
 
@@ -1548,11 +1548,11 @@ Common section prefixes include:
 `thermal_zone_trip_point_celsius`: `zone`, `type`, `trip_point`, `trip_type`
 `thermal_cooling_device_cur_state`: `device`, `type`
 `thermal_cooling_device_max_state`: `device`, `type`
-`hwmon_temperature_celsius`: `chip`, `sensor`
-`hwmon_fan_rpm`: `chip`, `sensor`
-`hwmon_voltage_volts`: `chip`, `sensor`
-`hwmon_power_watts`: `chip`, `sensor`
-`hwmon_current_amps`: `chip`, `sensor`
+`hwmon_temperature_celsius`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_fan_rpm`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_voltage_volts`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_power_watts`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_current_amps`: `chip`, `chip_id`, `sensor`, `sensor_id`
 `edac_mc_info`: `controller`, `mc_name`
 `edac_mc_correctable_errors_total`: `controller`
 `edac_mc_uncorrectable_errors_total`: `controller`
