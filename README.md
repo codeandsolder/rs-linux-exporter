@@ -233,6 +233,7 @@ ntp_timeout_ms = 3000
 # Generic active network probes. Empty by default, so the exporter generates no
 # external probe traffic unless targets are explicitly configured. Expensive
 # traceroutes refresh in a background worker and never block /metrics.
+# At most eight target jobs run concurrently per collector refresh.
 probe_interval_seconds = 30
 probe_timeout_ms = 3000
 probe_traceroute_timeout_ms = 10000
@@ -249,6 +250,7 @@ traceroute = true
 # Tailscale telemetry. If tailscale is installed, status/netcheck and online-peer
 # TSMP/ICMP probes refresh in the background. External traceroute follows the
 # peer's current direct public endpoint when Tailscale exposes one.
+# At most eight peer jobs run concurrently per refresh; all peers are retained.
 tailscale_binary = "tailscale"
 tailscale_interval_seconds = 30
 tailscale_timeout_ms = 15000

@@ -1,5 +1,5 @@
 use crate::collection::CollectionReport;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
 use crate::runtime::debug_enabled;
 use prometheus::CounterVec;
 use std::collections::{HashMap, HashSet};
@@ -151,14 +151,6 @@ fn metrics() -> &'static SchedstatMetrics {
     SCHEDSTAT_METRICS.get_or_init(SchedstatMetrics::new)
 }
 
-const fn monotonic_delta(previous: u64, current: u64) -> u64 {
-    if current >= previous {
-        current - previous
-    } else {
-        current
-    }
-}
-
 fn parse_schedstat(contents: &str) -> Result<Vec<CpuSchedstat>, String> {
     let mut cpus = Vec::new();
     for (line_index, line) in contents.lines().enumerate() {
@@ -233,7 +225,7 @@ pub fn update_metrics() -> CollectionReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{CpuSchedstat, RawCounters, SchedstatMetrics, monotonic_delta, parse_schedstat};
+    use super::{CpuSchedstat, RawCounters, SchedstatMetrics, parse_schedstat};
     use prometheus::{CounterVec, Opts};
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -296,15 +288,40 @@ mod tests {
             .unwrap(),
             previous: Mutex::new(HashMap::<String, RawCounters>::new()),
         };
-        assert!(
+        for (running, waiting, slices) in [
+            (1_000_000_000, 2_000_000_000, 30),
+            (3_000_000_000, 2_000_000_000, 35),
+            (2_000_000_000, 1_000_000_000, 4),
+        ] {
+            assert!(
+                metrics
+                    .apply(&[CpuSchedstat {
+                        cpu: "test-cpu".to_string(),
+                        running_ns: running,
+                        waiting_ns: waiting,
+                        timeslices: slices,
+                    }])
+                    .is_success()
+            );
+        }
+        let labels = ["test-cpu"];
+        assert_eq!(
             metrics
-                .apply(&[CpuSchedstat {
-                    cpu: "test-cpu".to_string(),
-                    running_ns: 10,
-                    waiting_ns: 20,
-                    timeslices: 30,
-                }])
-                .is_success()
+                .running_seconds_total
+                .with_label_values(&labels)
+                .get(),
+            5.0
+        );
+        assert_eq!(
+            metrics
+                .waiting_seconds_total
+                .with_label_values(&labels)
+                .get(),
+            3.0
+        );
+        assert_eq!(
+            metrics.timeslices_total.with_label_values(&labels).get(),
+            39.0
         );
         let count = |families: Vec<prometheus::proto::MetricFamily>| {
             families
@@ -337,11 +354,5 @@ mod tests {
             )),
             0
         );
-    }
-
-    #[test]
-    fn monotonic_delta_handles_source_reset() {
-        assert_eq!(monotonic_delta(100, 140), 40);
-        assert_eq!(monotonic_delta(100, 12), 12);
     }
 }

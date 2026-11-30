@@ -1,5 +1,7 @@
 use crate::collection::CollectionReport;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_i64, prometheus_u64};
+use crate::metric_support::{
+    RegisterMetricResultExt, monotonic_delta, prometheus_i64, prometheus_u64,
+};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, GaugeVec};
 use rtime_clock::adjtime::{Timex, adjtimex};
@@ -195,14 +197,6 @@ fn metrics() -> &'static TimexMetrics {
     METRICS.get_or_init(TimexMetrics::new)
 }
 
-const fn monotonic_delta(previous: u64, current: u64) -> u64 {
-    if current >= previous {
-        current - previous
-    } else {
-        current
-    }
-}
-
 fn signed<T: Into<i64>>(value: T) -> i64 {
     value.into()
 }
@@ -266,7 +260,7 @@ pub fn update_metrics() -> CollectionReport {
 
 #[cfg(test)]
 mod tests {
-    use super::{TIME_ERROR, Timex, monotonic_delta, snapshot};
+    use super::{TIME_ERROR, Timex, snapshot};
 
     #[test]
     fn converts_kernel_units_like_node_exporter() {
@@ -285,11 +279,5 @@ mod tests {
         assert_eq!(value.estimated_error_seconds, 0.5);
         assert_eq!(value.tick_seconds, 0.01);
         assert_eq!(value.tai_offset_seconds, 37.0);
-    }
-
-    #[test]
-    fn counter_reset_starts_a_new_monotonic_segment() {
-        assert_eq!(monotonic_delta(10, 12), 2);
-        assert_eq!(monotonic_delta(12, 3), 3);
     }
 }

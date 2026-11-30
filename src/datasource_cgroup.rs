@@ -1,6 +1,6 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
 use crate::runtime::debug_enabled;
 use procfs::{PressureRecord, get_pressure};
 use prometheus::{CounterVec, Gauge, GaugeVec};
@@ -55,14 +55,6 @@ enum CounterFamily {
 struct CounterKey {
     family: CounterFamily,
     labels: Vec<String>,
-}
-
-const fn monotonic_delta(previous: u64, current: u64) -> u64 {
-    if current >= previous {
-        current - previous
-    } else {
-        current
-    }
 }
 
 struct CounterSample {
@@ -803,12 +795,6 @@ mod tests {
         collect_unit(dir.path(), &service, false, &mut snapshot).unwrap();
         assert!(snapshot.counters.is_empty());
         assert_eq!(snapshot.gauges.len(), 2);
-    }
-
-    #[test]
-    fn monotonic_delta_handles_counter_reset() {
-        assert_eq!(monotonic_delta(10, 15), 5);
-        assert_eq!(monotonic_delta(10, 3), 3);
     }
 
     #[test]
