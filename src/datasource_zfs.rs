@@ -230,9 +230,11 @@ fn update_arc_metrics() -> CollectionReport {
                 .set(value.as_f64());
         }
     }
-    if let Some(value) = values.get("memory_available_bytes") {
-        metrics.memory_available_bytes.set(value.as_f64());
-    }
+    metrics.memory_available_bytes.set(
+        values
+            .get("memory_available_bytes")
+            .map_or(f64::NAN, |value| value.as_f64()),
+    );
 
     metrics.hit_ratio.reset();
     set_hit_ratio(

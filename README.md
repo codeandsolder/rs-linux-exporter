@@ -195,8 +195,9 @@ cgroup_detailed_metrics = false
 # sccache collector. A single background worker verifies the supervised daemon
 # is reachable and reads the supported JSON stats CLI. Failed refreshes retain
 # the previous counters; background_collector_refresh_success and timestamp
-# distinguish stale values. The default stats-only mode does not start a daemon. Set sccache_server_uds for a managed Unix socket; when present it
-# takes precedence over the loopback TCP port.
+# distinguish stale values. The default stats-only mode does not start a daemon.
+# Set sccache_server_uds for a managed Unix socket; when present it takes
+# precedence over the loopback TCP port.
 sccache_binary = "sccache"
 # sccache_server_uds = "/run/sccache/sccache.sock"
 sccache_server_port = 4226
