@@ -1192,14 +1192,14 @@ mod tests {
             let families = registry.gather();
             let cpu = families
                 .iter()
-                .find(|f| f.get_name() == "cpu_seconds_total")
+                .find(|f| f.name() == "cpu_seconds_total")
                 .unwrap();
             assert_eq!(cpu.get_field_type(), prometheus::proto::MetricType::COUNTER);
             assert_eq!(cpu.get_metric().len(), 4);
         }
         metrics.reset_dynamic();
         assert!(!registry.gather().iter().any(|f| matches!(
-            f.get_name(),
+            f.name(),
             "cpu_context_switches_total"
                 | "processes_forked_total"
                 | "cpu_seconds_total"
@@ -1225,7 +1225,7 @@ mod tests {
         let families = registry.gather();
         let primary = families
             .iter()
-            .find(|f| f.get_name() == "cpu_seconds_total")
+            .find(|f| f.name() == "cpu_seconds_total")
             .unwrap();
         assert_eq!(primary.get_metric().len(), 7);
         let sum: f64 = primary
@@ -1236,7 +1236,7 @@ mod tests {
         assert_eq!(sum, 485.0);
         let guest = families
             .iter()
-            .find(|f| f.get_name() == "cpu_guest_seconds_total")
+            .find(|f| f.name() == "cpu_guest_seconds_total")
             .unwrap();
         assert_eq!(guest.get_metric().len(), 2);
         assert_eq!(

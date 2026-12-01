@@ -357,7 +357,7 @@ mod tests {
         let families = registry.gather();
         let correctable = families
             .iter()
-            .find(|f| f.get_name() == "edac_mc_correctable_errors_total")
+            .find(|f| f.name() == "edac_mc_correctable_errors_total")
             .unwrap();
         assert_eq!(
             correctable.get_field_type(),

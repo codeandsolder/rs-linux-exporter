@@ -603,7 +603,7 @@ esac
         let families = registry.gather();
         let media = families
             .iter()
-            .find(|f| f.get_name() == "smart_media_errors_total")
+            .find(|f| f.name() == "smart_media_errors_total")
             .unwrap();
         assert_eq!(
             media.get_field_type(),
