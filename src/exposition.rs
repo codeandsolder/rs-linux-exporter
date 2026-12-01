@@ -200,7 +200,7 @@ impl Serialize for JsonFamilies<'_> {
     }
 }
 
-fn json_from_families(families: &[&MetricFamily]) -> Result<String, RenderError> {
+pub(crate) fn json_from_families(families: &[&MetricFamily]) -> Result<String, RenderError> {
     serde_json::to_string(&JsonFamilies(families)).map_err(RenderError::Json)
 }
 
@@ -211,8 +211,10 @@ struct ExpositionSnapshot {
 
 impl ExpositionSnapshot {
     fn gather() -> Self {
+        let mut registry = prometheus::gather();
+        registry.extend(crate::push::metric_families());
         Self {
-            registry: prometheus::gather(),
+            registry,
             plugins: crate::plugin::metric_families(),
         }
     }

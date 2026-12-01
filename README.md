@@ -348,7 +348,7 @@ chunk would exceed `push_spool_max_bytes`, that pending chunk is dropped and
 `metrics_push_dropped_batches_total` is incremented. Normal operation therefore
 causes no metric-spool disk writes. `metrics_push_spool_bytes`,
 `metrics_push_pending_batches`, `metrics_push_failures_total`, and
-`metrics_push_last_success_unixtime` expose sender health.
+`metrics_push_last_success_unixtime` expose sender health. All 20 typed delivery health observations are included in both pull formats and in active push snapshots; the catalog is in METRICS.md.
 
 For VictoriaMetrics/Liberta, use `/api/v1/import/prometheus`; query parameters such
 as repeated `extra_label=` values can identify the host and retention tier. A
