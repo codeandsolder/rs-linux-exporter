@@ -423,8 +423,8 @@ mod tests {
         let selector = Regex::new(r#"field(=~|!~)("(?:\\.|[^"\\])*")"#).unwrap();
         let captures = selector.captures(expression).unwrap();
         let matcher: String = serde_json::from_str(&captures[2]).unwrap();
-        let matches = Regex::new(&matcher).unwrap().is_match(field);
-        matches == (&captures[1] == "=~")
+        let selected = Regex::new(&matcher).unwrap().is_match(field);
+        selected == (&captures[1] == "=~")
     }
 
     #[test]
