@@ -258,6 +258,15 @@ fn parse_cpu_times<'a>(
     if ticks[..4].iter().any(Option::is_none) {
         return Err(format!("{label} missing mandatory CPU time fields"));
     }
+    // Linux accounts guest execution in both user/nice and guest/guest_nice.
+    // Publish disjoint modes so the sum represents accounted CPU time.
+    for (host, guest) in [(0, 8), (1, 9)] {
+        if let (Some(host_ticks), Some(guest_ticks)) = (ticks[host], ticks[guest]) {
+            ticks[host] = Some(host_ticks.checked_sub(guest_ticks).ok_or_else(|| {
+                format!("{label} guest CPU time exceeds its enclosing host mode")
+            })?);
+        }
+    }
     Ok(CpuTimes { label, ticks })
 }
 
@@ -1180,6 +1189,29 @@ mod tests {
                 | "cpu_seconds_total"
                 | "cpu_iowait_seconds"
         )));
+    }
+
+    #[test]
+    fn guest_cpu_time_is_not_counted_twice() {
+        let row =
+            parse_cpu_times("cpu7", "100 50 20 300 10 5 7 3 40 15".split_whitespace()).unwrap();
+        assert_eq!(
+            row.ticks,
+            [
+                Some(60),
+                Some(35),
+                Some(20),
+                Some(300),
+                Some(10),
+                Some(5),
+                Some(7),
+                Some(3),
+                Some(40),
+                Some(15)
+            ]
+        );
+        assert_eq!(row.ticks.into_iter().flatten().sum::<u64>(), 495);
+        assert!(parse_cpu_times("cpu7", "10 0 0 0 0 0 0 0 11 0".split_whitespace()).is_err());
     }
 
     #[test]
