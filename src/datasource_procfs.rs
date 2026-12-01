@@ -4,10 +4,10 @@ use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::{prometheus_i64, prometheus_u64};
 use crate::runtime::debug_enabled;
 use procfs::net::{TcpState, UdpState};
-use procfs::prelude::{Current, CurrentSI};
-use procfs::{CpuTime, KernelStats, LoadAverage, Meminfo, Uptime};
+use procfs::prelude::Current;
+use procfs::{LoadAverage, Meminfo, Uptime};
 use prometheus::{Gauge, GaugeVec};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -182,49 +182,119 @@ fn metrics() -> &'static ProcfsMetrics {
     PROCFS_METRICS.get_or_init(ProcfsMetrics::new)
 }
 
-fn set_cpu_time(metrics: &GaugeVec, cpu_label: &str, cpu_time: &CpuTime) {
-    metrics
-        .with_label_values(&[cpu_label, "user"])
-        .set(prometheus_u64(cpu_time.user_ms()) / 1000.0);
-    metrics
-        .with_label_values(&[cpu_label, "nice"])
-        .set(prometheus_u64(cpu_time.nice_ms()) / 1000.0);
-    metrics
-        .with_label_values(&[cpu_label, "system"])
-        .set(prometheus_u64(cpu_time.system_ms()) / 1000.0);
-    metrics
-        .with_label_values(&[cpu_label, "idle"])
-        .set(prometheus_u64(cpu_time.idle_ms()) / 1000.0);
+const CPU_MODES: [&str; 10] = [
+    "user",
+    "nice",
+    "system",
+    "idle",
+    "iowait",
+    "irq",
+    "softirq",
+    "steal",
+    "guest",
+    "guest_nice",
+];
 
-    if let Some(value) = cpu_time.iowait_ms() {
-        metrics
-            .with_label_values(&[cpu_label, "iowait"])
-            .set(prometheus_u64(value) / 1000.0);
+struct CpuTimes<'a> {
+    label: &'a str,
+    ticks: [Option<u64>; CPU_MODES.len()],
+}
+
+struct KernelSnapshot<'a> {
+    cpus: Vec<CpuTimes<'a>>,
+    context_switches: u64,
+    boot_time: u64,
+    forks: u64,
+    running: Option<u64>,
+    blocked: Option<u64>,
+}
+
+fn parse_cpu_times<'a>(
+    label: &'a str,
+    fields: impl Iterator<Item = &'a str>,
+) -> Result<CpuTimes<'a>, String> {
+    let mut ticks = [None; CPU_MODES.len()];
+    for (index, value) in fields.enumerate() {
+        let value = value
+            .parse::<u64>()
+            .map_err(|error| format!("{label} invalid CPU tick count {value:?}: {error}"))?;
+        if let Some(slot) = ticks.get_mut(index) {
+            *slot = Some(value);
+        }
     }
-    if let Some(value) = cpu_time.irq_ms() {
-        metrics
-            .with_label_values(&[cpu_label, "irq"])
-            .set(prometheus_u64(value) / 1000.0);
+    if ticks[..4].iter().any(Option::is_none) {
+        return Err(format!("{label} missing mandatory CPU time fields"));
     }
-    if let Some(value) = cpu_time.softirq_ms() {
-        metrics
-            .with_label_values(&[cpu_label, "softirq"])
-            .set(prometheus_u64(value) / 1000.0);
+    Ok(CpuTimes { label, ticks })
+}
+
+fn parse_kernel_stats(contents: &str) -> Result<KernelSnapshot<'_>, String> {
+    let mut cpus = Vec::new();
+    let mut labels = HashSet::new();
+    let mut scalars = HashMap::new();
+    for line in contents.lines() {
+        let mut fields = line.split_whitespace();
+        let Some(key) = fields.next() else { continue };
+        if let Some(suffix) = key.strip_prefix("cpu") {
+            if !suffix.is_empty() {
+                if !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err(format!("invalid CPU identity {key:?}"));
+                }
+                let number = suffix
+                    .parse::<u32>()
+                    .map_err(|error| format!("invalid CPU identity {key:?}: {error}"))?;
+                if !labels.insert(Some(number)) {
+                    return Err(format!("duplicate CPU identity {key:?}"));
+                }
+            } else if !labels.insert(None) {
+                return Err("duplicate aggregate CPU time".to_owned());
+            }
+            cpus.push(parse_cpu_times(
+                if suffix.is_empty() { "total" } else { key },
+                fields,
+            )?);
+        } else if matches!(
+            key,
+            "ctxt" | "btime" | "processes" | "procs_running" | "procs_blocked"
+        ) {
+            let value = fields
+                .next()
+                .ok_or_else(|| format!("{key}: missing value"))?
+                .parse::<u64>()
+                .map_err(|error| format!("{key}: {error}"))?;
+            if fields.next().is_some() || scalars.insert(key, value).is_some() {
+                return Err(format!("{key}: duplicate or extra values"));
+            }
+        }
     }
-    if let Some(value) = cpu_time.steal_ms() {
-        metrics
-            .with_label_values(&[cpu_label, "steal"])
-            .set(prometheus_u64(value) / 1000.0);
+    if !labels.contains(&None) {
+        return Err("missing aggregate CPU time".to_owned());
     }
-    if let Some(value) = cpu_time.guest_ms() {
-        metrics
-            .with_label_values(&[cpu_label, "guest"])
-            .set(prometheus_u64(value) / 1000.0);
-    }
-    if let Some(value) = cpu_time.guest_nice_ms() {
-        metrics
-            .with_label_values(&[cpu_label, "guest_nice"])
-            .set(prometheus_u64(value) / 1000.0);
+    let required = |key| {
+        scalars
+            .get(key)
+            .copied()
+            .ok_or_else(|| format!("missing /proc/stat {key}"))
+    };
+    Ok(KernelSnapshot {
+        cpus,
+        context_switches: required("ctxt")?,
+        boot_time: required("btime")?,
+        forks: required("processes")?,
+        running: scalars.get("procs_running").copied(),
+        blocked: scalars.get("procs_blocked").copied(),
+    })
+}
+
+fn set_cpu_time(metrics: &GaugeVec, cpu: &CpuTimes<'_>, ticks_per_second: f64) {
+    for (mode, ticks) in CPU_MODES.into_iter().zip(cpu.ticks) {
+        if let Some(ticks) = ticks {
+            // Convert at the exposition boundary: integer milliseconds per
+            // tick would truncate non-divisor frequencies or overflow.
+            metrics
+                .with_label_values(&[cpu.label, mode])
+                .set(prometheus_u64(ticks) / ticks_per_second);
+        }
     }
 }
 
@@ -318,29 +388,36 @@ fn update_meminfo(metrics: &ProcfsMetrics, meminfo: &Meminfo) {
     set_meminfo_optional(&metrics.meminfo, "z_swapped", meminfo.z_swapped);
 }
 
-fn update_kernel_stats(metrics: &ProcfsMetrics, stats: &KernelStats) {
-    set_cpu_time(&metrics.cpu_seconds_total, "total", &stats.total);
-    for (idx, cpu) in stats.cpu_time.iter().enumerate() {
-        let label = format!("cpu{idx}");
-        set_cpu_time(&metrics.cpu_seconds_total, &label, cpu);
+fn update_kernel_stats(metrics: &ProcfsMetrics, stats: &KernelSnapshot<'_>, ticks_per_second: u64) {
+    let ticks_per_second = prometheus_u64(ticks_per_second);
+    for cpu in &stats.cpus {
+        set_cpu_time(&metrics.cpu_seconds_total, cpu, ticks_per_second);
     }
-
     metrics
         .cpu_context_switches_total
-        .set(prometheus_u64(stats.ctxt));
+        .set(prometheus_u64(stats.context_switches));
     metrics
         .cpu_boot_time_seconds
-        .set(prometheus_u64(stats.btime));
+        .set(prometheus_u64(stats.boot_time));
     metrics
         .processes_forked_total
-        .set(prometheus_u64(stats.processes));
+        .set(prometheus_u64(stats.forks));
+    metrics
+        .processes_running
+        .set(stats.running.map_or(f64::NAN, prometheus_u64));
+    metrics
+        .processes_blocked
+        .set(stats.blocked.map_or(f64::NAN, prometheus_u64));
+}
 
-    if let Some(value) = stats.procs_running {
-        metrics.processes_running.set(f64::from(value));
+fn collect_kernel_stats(metrics: &ProcfsMetrics) -> Result<(), String> {
+    let content = fs::read_to_string("/proc/stat").map_err(|error| error.to_string())?;
+    let ticks_per_second = procfs::ticks_per_second();
+    if ticks_per_second == 0 {
+        return Err("invalid zero kernel clock tick frequency".to_owned());
     }
-    if let Some(value) = stats.procs_blocked {
-        metrics.processes_blocked.set(f64::from(value));
-    }
+    update_kernel_stats(metrics, &parse_kernel_stats(&content)?, ticks_per_second);
+    Ok(())
 }
 
 fn update_diskstats(metrics: &ProcfsMetrics, stats: &[procfs::DiskStat], config: &AppConfig) {
@@ -694,9 +771,32 @@ fn kernel_counter_field_name(section: &str, field: &str) -> String {
     format!("{}_{field_key}", to_snake_case(section))
 }
 
-fn parse_sectioned_integer_table(contents: &str) -> Result<Vec<(String, i64)>, String> {
-    let mut headers: HashMap<String, Vec<String>> = HashMap::new();
-    let mut parsed = Vec::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KernelInteger {
+    Signed(i64),
+    Unsigned(u64),
+}
+
+impl KernelInteger {
+    fn parse(value: &str) -> Result<Self, std::num::ParseIntError> {
+        if value.starts_with('-') {
+            value.parse().map(Self::Signed)
+        } else {
+            value.parse().map(Self::Unsigned)
+        }
+    }
+
+    const fn sample(self) -> f64 {
+        match self {
+            Self::Signed(value) => prometheus_i64(value),
+            Self::Unsigned(value) => prometheus_u64(value),
+        }
+    }
+}
+
+fn parse_sectioned_integer_table(contents: &str) -> Result<HashMap<String, KernelInteger>, String> {
+    let mut headers: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut parsed = HashMap::new();
 
     for (line_index, line) in contents.lines().enumerate() {
         let line_number = line_index + 1;
@@ -735,23 +835,28 @@ fn parse_sectioned_integer_table(contents: &str) -> Result<Vec<(String, i64)>, S
             }
 
             for (field, value_text) in fields.iter().zip(columns) {
-                let value = value_text.parse::<i64>().map_err(|error| {
+                let value = KernelInteger::parse(value_text).map_err(|error| {
                     format!(
                         "line {line_number}: section {section:?} field {field:?} has invalid integer {value_text:?}: {error}"
                     )
                 })?;
-                parsed.push((kernel_counter_field_name(section, field), value));
+                let name = kernel_counter_field_name(section, field);
+                if parsed.insert(name, value).is_some() {
+                    return Err(format!(
+                        "line {line_number}: duplicate normalized field {section}:{field}"
+                    ));
+                }
             }
         } else {
-            if columns.iter().all(|value| value.parse::<i64>().is_ok()) {
+            if columns
+                .iter()
+                .all(|value| KernelInteger::parse(value).is_ok())
+            {
                 return Err(format!(
                     "line {line_number}: section {section:?} has values without a preceding header"
                 ));
             }
-            let previous = headers.insert(
-                section.to_string(),
-                columns.into_iter().map(ToString::to_string).collect(),
-            );
+            let previous = headers.insert(section, columns);
             debug_assert!(previous.is_none(), "header was absent after remove");
         }
     }
@@ -765,6 +870,9 @@ fn parse_sectioned_integer_table(contents: &str) -> Result<Vec<(String, i64)>, S
         ));
     }
 
+    if parsed.is_empty() {
+        return Err("no kernel network counters found".to_owned());
+    }
     Ok(parsed)
 }
 
@@ -796,7 +904,7 @@ fn update_sectioned_integer_file(
     for (field, value) in parsed {
         metric
             .with_label_values(&[field.as_str()])
-            .set(prometheus_i64(value));
+            .set(value.sample());
     }
     CollectionReport::success()
 }
@@ -863,7 +971,11 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
 
     match Uptime::current() {
         Ok(uptime) => update_uptime(metrics, &uptime),
-        Err(error) => record_collection_error(&mut report, "uptime", &error),
+        Err(error) => {
+            metrics.uptime_seconds.set(f64::NAN);
+            metrics.uptime_idle_seconds.set(f64::NAN);
+            record_collection_error(&mut report, "uptime", &error);
+        }
     }
     match LoadAverage::current() {
         Ok(loadavg) => update_loadavg(metrics, &loadavg),
@@ -873,9 +985,17 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
         Ok(meminfo) => update_meminfo(metrics, &meminfo),
         Err(error) => record_collection_error(&mut report, "meminfo", &error),
     }
-    match KernelStats::current() {
-        Ok(stats) => update_kernel_stats(metrics, &stats),
-        Err(error) => record_collection_error(&mut report, "stat", &error),
+    if let Err(error) = collect_kernel_stats(metrics) {
+        for metric in [
+            &metrics.cpu_context_switches_total,
+            &metrics.cpu_boot_time_seconds,
+            &metrics.processes_forked_total,
+            &metrics.processes_running,
+            &metrics.processes_blocked,
+        ] {
+            metric.set(f64::NAN);
+        }
+        record_collection_error(&mut report, "stat", &error);
     }
     match procfs::vmstat() {
         Ok(vmstat) => {
@@ -922,6 +1042,53 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
 mod tests {
     use super::*;
 
+    #[test]
+    fn kernel_cpu_ids_survive_hotplug_and_tick_conversion_is_not_truncated() {
+        let content = "cpu 300 0 0 0\ncpu0 300 0 0 0\ncpu7 18446744073709551615 0 0 0 2\nctxt 10\nbtime 100\nprocesses 3\n";
+        let snapshot = parse_kernel_stats(content).unwrap();
+        assert_eq!(
+            snapshot
+                .cpus
+                .iter()
+                .map(|cpu| cpu.label)
+                .collect::<Vec<_>>(),
+            ["total", "cpu0", "cpu7"]
+        );
+        assert_eq!(snapshot.running, None);
+        let metric = GaugeVec::new(
+            prometheus::Opts::new("test_cpu_ticks", "test"),
+            &["cpu", "mode"],
+        )
+        .unwrap();
+        for cpu in &snapshot.cpus {
+            set_cpu_time(&metric, cpu, 300.0);
+        }
+        assert_eq!(metric.with_label_values(&["cpu0", "user"]).get(), 1.0);
+        assert_eq!(
+            metric.with_label_values(&["cpu7", "user"]).get(),
+            prometheus_u64(u64::MAX) / 300.0
+        );
+        assert_eq!(
+            prometheus::core::Collector::collect(&metric)[0]
+                .get_metric()
+                .len(),
+            13
+        );
+    }
+
+    #[test]
+    fn kernel_stat_rejects_duplicate_and_incomplete_cpu_rows() {
+        let tail = "\nctxt 10\nbtime 100\nprocesses 3\n";
+        for cpus in [
+            "cpu0 1 2 3 4",
+            "cpu 1 2 3",
+            "cpu 1 2 3 4\ncpu0 1 2 3 4\ncpu0 5 6 7 8",
+            "cpu 1 2 3 4\ncpufoo 1 2 3 4",
+        ] {
+            assert!(parse_kernel_stats(&format!("{cpus}{tail}")).is_err());
+        }
+    }
+
     /// The seeded label lists must stay in sync with the label functions,
     /// otherwise a state that drops to zero would keep its previous value.
     #[test]
@@ -966,14 +1133,16 @@ mod tests {
         let input = "Tcp: MaxConn ActiveOpens\nTcp: -1 42\nUdp: InDatagrams NoPorts\nUdp: 7 3\n";
         let parsed = parse_sectioned_integer_table(input).expect("valid table");
 
-        assert!(parsed.contains(&("tcp_max_conn".to_string(), -1)));
-        assert!(parsed.contains(&("tcp_active_opens".to_string(), 42)));
-        assert!(parsed.contains(&("udp_in_datagrams".to_string(), 7)));
-        assert!(
-            !parsed
-                .iter()
-                .any(|(field, _)| field.starts_with("udp_lite_"))
+        assert_eq!(parsed.get("tcp_max_conn"), Some(&KernelInteger::Signed(-1)));
+        assert_eq!(
+            parsed.get("tcp_active_opens"),
+            Some(&KernelInteger::Unsigned(42))
         );
+        assert_eq!(
+            parsed.get("udp_in_datagrams"),
+            Some(&KernelInteger::Unsigned(7))
+        );
+        assert!(!parsed.keys().any(|field| field.starts_with("udp_lite_")));
     }
 
     #[test]
@@ -983,11 +1152,36 @@ mod tests {
 
         assert_eq!(
             parsed,
-            vec![
-                ("icmp_msg_in_type_0".to_string(), 11),
-                ("icmp_msg_out_type_3".to_string(), 22),
-            ]
+            HashMap::from([
+                (
+                    "icmp_msg_in_type_0".to_string(),
+                    KernelInteger::Unsigned(11)
+                ),
+                (
+                    "icmp_msg_out_type_3".to_string(),
+                    KernelInteger::Unsigned(22)
+                ),
+            ])
         );
+    }
+
+    #[test]
+    fn sectioned_integer_table_preserves_full_unsigned_range_and_rejects_collisions() {
+        let parsed = parse_sectioned_integer_table(
+            "Tcp: MaxConn ActiveOpens\nTcp: -1 18446744073709551615\n",
+        )
+        .unwrap();
+        assert_eq!(parsed["tcp_max_conn"], KernelInteger::Signed(-1));
+        assert_eq!(
+            parsed["tcp_active_opens"],
+            KernelInteger::Unsigned(u64::MAX)
+        );
+        assert!(parse_sectioned_integer_table("Tcp: ActiveOpens ActiveOpens\nTcp: 1 2\n").is_err());
+        assert!(
+            parse_sectioned_integer_table("Tcp: ActiveOpens\nTcp: 1\nTcp: ActiveOpens\nTcp: 2\n")
+                .is_err()
+        );
+        assert!(parse_sectioned_integer_table("").is_err());
     }
 
     #[test]

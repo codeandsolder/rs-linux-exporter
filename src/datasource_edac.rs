@@ -1,8 +1,10 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_u64;
-use crate::sysfs::{read_trimmed, read_u64};
-use prometheus::GaugeVec;
+use crate::sysfs::{
+    numbered_name, read_optional_number, read_optional_text, read_trimmed, scan_entries,
+};
+use prometheus::{GaugeVec, Registry};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -21,75 +23,85 @@ struct EdacMetrics {
 }
 
 impl EdacMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            mc_info: prometheus::register_gauge_vec!(
+            mc_info: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_info",
                 "Memory controller information",
-                &["controller", "mc_name"]
+                &["controller", "mc_name"],
+                registry
             )
             .or_exit("edac_mc_info"),
 
-            mc_ce_count: prometheus::register_gauge_vec!(
+            mc_ce_count: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_correctable_errors_total",
                 "Total correctable memory errors on this controller",
-                &["controller"]
+                &["controller"],
+                registry
             )
             .or_exit("edac_mc_correctable_errors_total"),
 
-            mc_ue_count: prometheus::register_gauge_vec!(
+            mc_ue_count: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_uncorrectable_errors_total",
                 "Total uncorrectable memory errors on this controller",
-                &["controller"]
+                &["controller"],
+                registry
             )
             .or_exit("edac_mc_uncorrectable_errors_total"),
 
-            mc_ce_noinfo_count: prometheus::register_gauge_vec!(
+            mc_ce_noinfo_count: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_correctable_errors_noinfo_total",
                 "Correctable errors without DIMM slot info",
-                &["controller"]
+                &["controller"],
+                registry
             )
             .or_exit("edac_mc_correctable_errors_noinfo_total"),
 
-            mc_ue_noinfo_count: prometheus::register_gauge_vec!(
+            mc_ue_noinfo_count: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_uncorrectable_errors_noinfo_total",
                 "Uncorrectable errors without DIMM slot info",
-                &["controller"]
+                &["controller"],
+                registry
             )
             .or_exit("edac_mc_uncorrectable_errors_noinfo_total"),
 
-            mc_size_mb: prometheus::register_gauge_vec!(
+            mc_size_mb: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_size_mb",
                 "Total memory managed by this controller in MB",
-                &["controller"]
+                &["controller"],
+                registry
             )
             .or_exit("edac_mc_size_mb"),
 
-            mc_seconds_since_reset: prometheus::register_gauge_vec!(
+            mc_seconds_since_reset: prometheus::register_gauge_vec_with_registry!(
                 "edac_mc_seconds_since_reset",
                 "Seconds since error counters were reset",
-                &["controller"]
+                &["controller"],
+                registry
             )
             .or_exit("edac_mc_seconds_since_reset"),
 
-            dimm_ce_count: prometheus::register_gauge_vec!(
+            dimm_ce_count: prometheus::register_gauge_vec_with_registry!(
                 "edac_dimm_correctable_errors_total",
                 "Correctable errors on this DIMM",
-                &["controller", "dimm", "dimm_label"]
+                &["controller", "dimm", "dimm_label"],
+                registry
             )
             .or_exit("edac_dimm_correctable_errors_total"),
 
-            dimm_ue_count: prometheus::register_gauge_vec!(
+            dimm_ue_count: prometheus::register_gauge_vec_with_registry!(
                 "edac_dimm_uncorrectable_errors_total",
                 "Uncorrectable errors on this DIMM",
-                &["controller", "dimm", "dimm_label"]
+                &["controller", "dimm", "dimm_label"],
+                registry
             )
             .or_exit("edac_dimm_uncorrectable_errors_total"),
 
-            dimm_size_mb: prometheus::register_gauge_vec!(
+            dimm_size_mb: prometheus::register_gauge_vec_with_registry!(
                 "edac_dimm_size_mb",
                 "DIMM size in MB",
-                &["controller", "dimm", "dimm_label"]
+                &["controller", "dimm", "dimm_label"],
+                registry
             )
             .or_exit("edac_dimm_size_mb"),
         }
@@ -99,147 +111,134 @@ impl EdacMetrics {
 static EDAC_METRICS: OnceLock<EdacMetrics> = OnceLock::new();
 
 fn metrics() -> &'static EdacMetrics {
-    EDAC_METRICS.get_or_init(EdacMetrics::new)
+    EDAC_METRICS.get_or_init(|| EdacMetrics::new(prometheus::default_registry()))
 }
 
-fn update_dimm(mc_path: &Path, mc_name: &str, dimm_name: &str) {
-    let dimm_path = mc_path.join(dimm_name);
-    let metrics = metrics();
-
-    let dimm_label = read_trimmed(&dimm_path.join("dimm_label")).unwrap_or_default();
-
-    if let Some(ce) = read_u64(&dimm_path.join("dimm_ce_count")) {
-        metrics
-            .dimm_ce_count
-            .with_label_values(&[mc_name, dimm_name, &dimm_label])
-            .set(prometheus_u64(ce));
-    }
-
-    if let Some(ue) = read_u64(&dimm_path.join("dimm_ue_count")) {
-        metrics
-            .dimm_ue_count
-            .with_label_values(&[mc_name, dimm_name, &dimm_label])
-            .set(prometheus_u64(ue));
-    }
-
-    if let Some(size) = read_u64(&dimm_path.join("size")) {
-        metrics
-            .dimm_size_mb
-            .with_label_values(&[mc_name, dimm_name, &dimm_label])
-            .set(prometheus_u64(size));
-    }
-}
-
-fn update_memory_controller(mc_path: &Path, mc_name: &str) {
-    let metrics = metrics();
-
-    // Read controller name
-    let controller_type =
-        read_trimmed(&mc_path.join("mc_name")).unwrap_or_else(|| "unknown".to_string());
-
-    metrics
-        .mc_info
-        .with_label_values(&[mc_name, &controller_type])
-        .set(1.0);
-
-    // Read error counters
-    if let Some(ce) = read_u64(&mc_path.join("ce_count")) {
-        metrics
-            .mc_ce_count
-            .with_label_values(&[mc_name])
-            .set(prometheus_u64(ce));
-    }
-
-    if let Some(ue) = read_u64(&mc_path.join("ue_count")) {
-        metrics
-            .mc_ue_count
-            .with_label_values(&[mc_name])
-            .set(prometheus_u64(ue));
-    }
-
-    if let Some(ce_noinfo) = read_u64(&mc_path.join("ce_noinfo_count")) {
-        metrics
-            .mc_ce_noinfo_count
-            .with_label_values(&[mc_name])
-            .set(prometheus_u64(ce_noinfo));
-    }
-
-    if let Some(ue_noinfo) = read_u64(&mc_path.join("ue_noinfo_count")) {
-        metrics
-            .mc_ue_noinfo_count
-            .with_label_values(&[mc_name])
-            .set(prometheus_u64(ue_noinfo));
-    }
-
-    // Read size
-    if let Some(size) = read_u64(&mc_path.join("size_mb")) {
-        metrics
-            .mc_size_mb
-            .with_label_values(&[mc_name])
-            .set(prometheus_u64(size));
-    }
-
-    // Read seconds since reset
-    if let Some(seconds) = read_u64(&mc_path.join("seconds_since_reset")) {
-        metrics
-            .mc_seconds_since_reset
-            .with_label_values(&[mc_name])
-            .set(prometheus_u64(seconds));
-    }
-
-    // Process DIMMs and ranks
-    if let Ok(entries) = fs::read_dir(mc_path) {
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-
-            if (name.starts_with("dimm") || name.starts_with("rank")) && entry.path().is_dir() {
-                update_dimm(mc_path, mc_name, &name);
-            }
+fn publish_optional_values(
+    path: &Path,
+    labels: &[&str],
+    attributes: &[(&str, &GaugeVec)],
+    report: &mut CollectionReport,
+) {
+    for &(attribute, metric) in attributes {
+        match read_optional_number::<u64>(&path.join(attribute)) {
+            Ok(Some(value)) => metric.with_label_values(labels).set(prometheus_u64(value)),
+            Ok(None) => {}
+            Err(_) => report.record_error(),
         }
     }
+}
+
+fn update_dimm(
+    metrics: &EdacMetrics,
+    dimm_path: &Path,
+    mc_name: &str,
+    dimm_name: &str,
+) -> CollectionReport {
+    let mut report = CollectionReport::success();
+    let dimm_label = read_optional_text(&dimm_path.join("dimm_label"))
+        .unwrap_or_else(|_| {
+            report.record_error();
+            None
+        })
+        .unwrap_or_default();
+    publish_optional_values(
+        dimm_path,
+        &[mc_name, dimm_name, dimm_label.trim()],
+        &[
+            ("dimm_ce_count", &metrics.dimm_ce_count),
+            ("dimm_ue_count", &metrics.dimm_ue_count),
+            ("size", &metrics.dimm_size_mb),
+        ],
+        &mut report,
+    );
+    report
+}
+
+fn update_memory_controller(
+    metrics: &EdacMetrics,
+    mc_path: &Path,
+    mc_name: &str,
+) -> CollectionReport {
+    let mut report = CollectionReport::success();
+    if let Some(controller_type) =
+        read_trimmed(&mc_path.join("mc_name")).filter(|name| !name.is_empty())
+    {
+        metrics
+            .mc_info
+            .with_label_values(&[mc_name, &controller_type])
+            .set(1.0);
+    } else {
+        report.record_error();
+    }
+    publish_optional_values(
+        mc_path,
+        &[mc_name],
+        &[
+            ("ce_count", &metrics.mc_ce_count),
+            ("ue_count", &metrics.mc_ue_count),
+            ("ce_noinfo_count", &metrics.mc_ce_noinfo_count),
+            ("ue_noinfo_count", &metrics.mc_ue_noinfo_count),
+            ("size_mb", &metrics.mc_size_mb),
+            ("seconds_since_reset", &metrics.mc_seconds_since_reset),
+        ],
+        &mut report,
+    );
+    let Ok(entries) = fs::read_dir(mc_path) else {
+        report.record_error();
+        return report;
+    };
+    report.merge(scan_entries(entries, |entry, report| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { return };
+        if !numbered_name(name, "dimm") && !numbered_name(name, "rank") {
+            return;
+        }
+        let path = entry.path();
+        match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_dir() => {
+                report.merge(update_dimm(metrics, &path, mc_name, name));
+            }
+            _ => report.record_error(),
+        }
+    }));
+    report
 }
 
 pub fn update_metrics() -> CollectionReport {
-    update_metrics_from_path(Path::new("/sys/devices/system/edac/mc"))
+    update_metrics_from_path(metrics(), Path::new("/sys/devices/system/edac/mc"))
 }
 
-fn update_metrics_from_path(base: &Path) -> CollectionReport {
-    // Controllers/DIMMs can disappear, and mc_name/dimm_label are labels.
-    // Clear every family before read_dir so disappearance or read failure does
-    // not leave stale controller counters behind.
-    let metrics = metrics();
-    metrics.mc_info.reset();
-    metrics.mc_ce_count.reset();
-    metrics.mc_ue_count.reset();
-    metrics.mc_ce_noinfo_count.reset();
-    metrics.mc_ue_noinfo_count.reset();
-    metrics.mc_size_mb.reset();
-    metrics.mc_seconds_since_reset.reset();
-    metrics.dimm_ce_count.reset();
-    metrics.dimm_ue_count.reset();
-    metrics.dimm_size_mb.reset();
-
+fn update_metrics_from_path(metrics: &EdacMetrics, base: &Path) -> CollectionReport {
+    for family in [
+        &metrics.mc_info,
+        &metrics.mc_ce_count,
+        &metrics.mc_ue_count,
+        &metrics.mc_ce_noinfo_count,
+        &metrics.mc_ue_noinfo_count,
+        &metrics.mc_size_mb,
+        &metrics.mc_seconds_since_reset,
+        &metrics.dimm_ce_count,
+        &metrics.dimm_ue_count,
+        &metrics.dimm_size_mb,
+    ] {
+        family.reset();
+    }
     let Ok(entries) = fs::read_dir(base) else {
         return CollectionReport::error();
     };
-
-    for entry in entries.flatten() {
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-
-        // Match mc0, mc1, etc.
-        if name.starts_with("mc") && name[2..].chars().all(|c| c.is_ascii_digit()) {
-            let Ok(path) = fs::canonicalize(entry.path()) else {
-                continue;
-            };
-            update_memory_controller(&path, &name);
+    scan_entries(entries, |entry, report| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { return };
+        if !numbered_name(name, "mc") {
+            return;
         }
-    }
-
-    CollectionReport::success()
+        let Ok(path) = fs::canonicalize(entry.path()) else {
+            report.record_error();
+            return;
+        };
+        report.merge(update_memory_controller(metrics, &path, name));
+    })
 }
 
 #[cfg(test)]
@@ -247,99 +246,82 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn create_mock_mc(
-        dir: &Path,
-        name: &str,
-        mc_name: &str,
-        ce: u64,
-        ue: u64,
-        size: u64,
-    ) -> std::path::PathBuf {
-        let mc_dir = dir.join(name);
-        fs::create_dir_all(&mc_dir).unwrap();
-        fs::write(mc_dir.join("mc_name"), format!("{mc_name}\n")).unwrap();
-        fs::write(mc_dir.join("ce_count"), format!("{ce}\n")).unwrap();
-        fs::write(mc_dir.join("ue_count"), format!("{ue}\n")).unwrap();
-        fs::write(mc_dir.join("size_mb"), format!("{size}\n")).unwrap();
-        fs::write(mc_dir.join("seconds_since_reset"), "3600\n").unwrap();
-        mc_dir
-    }
-
-    fn create_mock_dimm(mc_dir: &Path, name: &str, label: &str, ce: u64, ue: u64, size: u64) {
-        let dimm_dir = mc_dir.join(name);
-        fs::create_dir_all(&dimm_dir).unwrap();
-        fs::write(dimm_dir.join("dimm_label"), format!("{label}\n")).unwrap();
-        fs::write(dimm_dir.join("dimm_ce_count"), format!("{ce}\n")).unwrap();
-        fs::write(dimm_dir.join("dimm_ue_count"), format!("{ue}\n")).unwrap();
-        fs::write(dimm_dir.join("size"), format!("{size}\n")).unwrap();
-    }
-
     #[test]
-    fn test_update_memory_controller() {
+    fn memory_controller_and_rank_values_are_independent_and_disappear_on_removal() {
         let dir = TempDir::new().unwrap();
-        let mc = create_mock_mc(dir.path(), "mc0", "ie31200_edac", 5, 0, 16384);
-        update_memory_controller(&mc, "mc0");
-    }
-
-    #[test]
-    fn test_update_memory_controller_with_dimms() {
-        let dir = TempDir::new().unwrap();
-        let mc = create_mock_mc(dir.path(), "mc0", "ie31200_edac", 5, 0, 16384);
-        create_mock_dimm(&mc, "dimm0", "CPU_DIMM_A1", 2, 0, 8192);
-        create_mock_dimm(&mc, "dimm1", "CPU_DIMM_B1", 3, 0, 8192);
-
-        update_memory_controller(&mc, "mc0");
-    }
-
-    #[test]
-    fn test_update_memory_controller_with_ranks() {
-        let dir = TempDir::new().unwrap();
-        let mc = create_mock_mc(dir.path(), "mc0", "skx_edac", 0, 0, 32768);
-        create_mock_dimm(&mc, "rank0", "DIMM_A1", 0, 0, 16384);
-        create_mock_dimm(&mc, "rank1", "DIMM_B1", 0, 0, 16384);
-
-        update_memory_controller(&mc, "mc0");
-    }
-
-    #[test]
-    fn test_update_metrics_from_path_filters_non_mc() {
-        let dir = TempDir::new().unwrap();
-        let _mc = create_mock_mc(dir.path(), "mc0", "ie31200_edac", 0, 0, 8192);
-        fs::create_dir_all(dir.path().join("not_mc")).unwrap();
-
-        assert!(update_metrics_from_path(dir.path()).is_success());
-    }
-
-    #[test]
-    fn test_update_metrics_from_path_handles_empty_dir() {
-        let dir = TempDir::new().unwrap();
-        assert!(update_metrics_from_path(dir.path()).is_success());
-    }
-
-    #[test]
-    fn test_update_dimm() {
-        let dir = TempDir::new().unwrap();
-        let mc = create_mock_mc(dir.path(), "mc0", "test_edac", 0, 0, 8192);
-        create_mock_dimm(&mc, "dimm0", "DIMM_A", 10, 1, 4096);
-
-        update_dimm(&mc, "mc0", "dimm0");
-    }
-    #[test]
-    fn vanished_edac_tree_drops_previous_controller_series() {
-        const STALE_LABEL: &str = "__stale_edac_regression__";
-        let dir = TempDir::new().unwrap();
-        metrics()
-            .mc_ce_count
-            .with_label_values(&[STALE_LABEL])
-            .set(7.0);
-
-        assert!(!update_metrics_from_path(&dir.path().join("missing")).is_success());
+        let mc = dir.path().join("mc7");
+        let dimm = mc.join("dimm2");
+        let rank = mc.join("rank3");
+        fs::create_dir_all(&dimm).unwrap();
+        fs::create_dir_all(&rank).unwrap();
+        fs::create_dir(dir.path().join("mc")).unwrap();
+        fs::create_dir(mc.join("dimm_label")).unwrap();
+        for (path, fields) in [
+            (
+                &mc,
+                &[
+                    ("mc_name", "controller"),
+                    ("ce_count", "13"),
+                    ("ue_count", "2"),
+                    ("size_mb", "32768"),
+                    ("ce_noinfo_count", "invalid"),
+                ][..],
+            ),
+            (
+                &dimm,
+                &[
+                    ("dimm_label", "A1"),
+                    ("dimm_ce_count", "4"),
+                    ("size", "8192"),
+                ][..],
+            ),
+            (
+                &rank,
+                &[
+                    ("dimm_label", "B1"),
+                    ("dimm_ue_count", "3"),
+                    ("size", "16384"),
+                ][..],
+            ),
+        ] {
+            for (file, value) in fields {
+                fs::write(path.join(file), value).unwrap();
+            }
+        }
+        let metrics = EdacMetrics::new(&Registry::new());
         assert_eq!(
-            metrics()
-                .mc_ce_count
-                .with_label_values(&[STALE_LABEL])
+            update_metrics_from_path(&metrics, dir.path()).error_count(),
+            1
+        );
+        assert_eq!(metrics.mc_ce_count.with_label_values(&["mc7"]).get(), 13.0);
+        assert_eq!(metrics.mc_ue_count.with_label_values(&["mc7"]).get(), 2.0);
+        assert_eq!(
+            metrics
+                .dimm_ce_count
+                .with_label_values(&["mc7", "dimm2", "A1"])
                 .get(),
-            0.0
+            4.0
+        );
+        assert_eq!(
+            metrics
+                .dimm_ue_count
+                .with_label_values(&["mc7", "rank3", "B1"])
+                .get(),
+            3.0
+        );
+        assert_eq!(
+            metrics
+                .dimm_size_mb
+                .with_label_values(&["mc7", "rank3", "B1"])
+                .get(),
+            16384.0
+        );
+        fs::remove_dir_all(mc).unwrap();
+        assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
+        assert!(
+            prometheus::core::Collector::collect(&metrics.mc_ce_count)[0]
+                .get_metric()
+                .is_empty()
         );
     }
 }

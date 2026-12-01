@@ -80,7 +80,7 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `nfs_rpc_authentication_refreshes_total` | CounterVec | Cumulative NFS client RPC authentication refreshes |
 | `nfs_requests_total` | CounterVec | Cumulative NFS client requests by protocol version and procedure |
 
-The datasource follows `/proc/net/rpc/nfs` dynamically: an absent file is healthy/no-data and does not require restarting the exporter if NFS becomes active later. Known procedure names follow node_exporter/procfs naming; additional future procedure slots are retained as `op_N` labels.
+The datasource follows `/proc/net/rpc/nfs` dynamically: an absent file is healthy/no-data and does not require restarting the exporter if NFS becomes active later. Known procedure names follow node_exporter/procfs naming; additional future procedure slots are retained as `op_N` labels. Only procedures actually reported by the kernel are emitted; a transient read or parse failure retains the previous snapshot and reports collection failure.
 
 ## nfsd
 
@@ -343,6 +343,8 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `arp_entries` | GaugeVec | ARP table entries by device from /proc/net/arp |
 | `snmp` | GaugeVec | SNMP counters from /proc/net/snmp |
 | `netstat` | GaugeVec | Extended netstat counters from /proc/net/netstat |
+
+CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after hotplug. Values are raw /proc/stat times in seconds; Linux includes guest time in user and guest_nice in nice, so do not sum all modes to compute CPU utilization.
 
 ## cpufreq
 

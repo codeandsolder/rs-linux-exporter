@@ -1,5 +1,8 @@
-use std::fs;
+use crate::collection::CollectionReport;
+use crate::runtime::debug_enabled;
 use std::path::Path;
+use std::str::FromStr;
+use std::{fs, io};
 
 pub fn read_trimmed(path: &Path) -> Option<String> {
     fs::read_to_string(path)
@@ -15,9 +18,61 @@ pub fn read_u64(path: &Path) -> Option<u64> {
     fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 
+/// A missing optional attribute is not a failed read. Other I/O errors
+/// (including permissions and invalid UTF-8) remain visible to the caller.
+pub fn read_optional_text(path: &Path) -> io::Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(value) => Ok(Some(value)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub fn read_optional_number<T: FromStr>(path: &Path) -> io::Result<Option<T>>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    read_optional_text(path)?
+        .map(|value| {
+            value
+                .trim()
+                .parse::<T>()
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        })
+        .transpose()
+}
+
+/// Iterate discovered entries without treating a failed readdir as absence.
+pub fn scan_entries(
+    entries: fs::ReadDir,
+    mut visit: impl FnMut(fs::DirEntry, &mut CollectionReport),
+) -> CollectionReport {
+    let mut report = CollectionReport::success();
+    for entry in entries {
+        match entry {
+            Ok(entry) => visit(entry, &mut report),
+            Err(error) => {
+                report.record_error();
+                if debug_enabled() {
+                    eprintln!("sysfs directory entry: {error}");
+                }
+            }
+        }
+    }
+    report
+}
+
+/// Recognize sysfs names such as `cpu0` and `thermal_zone7` without accepting
+/// a bare prefix or arbitrary suffixes.
+pub fn numbered_name(name: &str, prefix: &str) -> bool {
+    name.strip_prefix(prefix).is_some_and(|number| {
+        !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{read_i64, read_trimmed, read_u64};
+    use super::*;
     use std::fs;
     use tempfile::TempDir;
 
@@ -34,6 +89,29 @@ mod tests {
         assert_eq!(read_trimmed(&text), Some("hello".to_string()));
         assert_eq!(read_i64(&signed), Some(-42));
         assert_eq!(read_u64(&unsigned), Some(42));
+    }
+
+    #[test]
+    fn optional_read_distinguishes_missing_invalid_and_io_failure() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("value");
+        assert_eq!(read_optional_number::<u64>(&file).unwrap(), None);
+        fs::write(&file, "bad").unwrap();
+        assert_eq!(
+            read_optional_number::<u64>(&file).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        fs::write(&file, "42").unwrap();
+        assert_eq!(read_optional_number::<u64>(&file).unwrap(), Some(42));
+        assert!(read_optional_text(dir.path()).is_err());
+    }
+
+    #[test]
+    fn numbered_sysfs_names_require_a_nonempty_numeric_suffix() {
+        assert!(numbered_name("cpu7", "cpu"));
+        for name in ["cpu", "cpufreq", "cpu7a", "cpu-1", "cpu+1"] {
+            assert!(!numbered_name(name, "cpu"));
+        }
     }
 
     #[test]
