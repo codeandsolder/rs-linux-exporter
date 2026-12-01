@@ -350,9 +350,57 @@ fn health_family(name: &str, help: &str, samples: Vec<(&str, f64)>) -> MetricFam
     family
 }
 
-pub fn metric_families() -> Vec<MetricFamily> {
+/// Owns only the shared immutable payload handles and newly generated
+/// health families. A scrape keeps its snapshot alive independently of
+/// publishers replacing or expiring it.
+pub struct PluginFamilies {
+    payloads: Vec<Arc<[MetricFamily]>>,
+    health: Vec<MetricFamily>,
+}
+
+impl PluginFamilies {
+    pub fn iter(&self) -> impl Iterator<Item = &MetricFamily> {
+        self.payloads
+            .iter()
+            .flat_map(|payload| payload.iter())
+            .chain(&self.health)
+    }
+
+    fn from_entries(mut entries: Vec<(String, StoredSnapshot)>, now: Instant) -> Self {
+        let mut payloads = Vec::with_capacity(entries.len());
+        let mut ages = Vec::with_capacity(entries.len());
+        let mut valid = Vec::with_capacity(entries.len());
+        for (plugin, entry) in &mut entries {
+            ages.push((plugin.as_str(), entry.age(now).as_secs_f64()));
+            let is_valid = entry.is_valid(now);
+            valid.push((plugin.as_str(), f64::from(is_valid)));
+            if is_valid && let Some(payload) = entry.families.take() {
+                payloads.push(payload);
+            }
+        }
+        let health = if ages.is_empty() {
+            Vec::new()
+        } else {
+            vec![
+                health_family(
+                    "plugin_snapshot_age_seconds",
+                    "Age of the most recently received plugin snapshot",
+                    ages,
+                ),
+                health_family(
+                    "plugin_snapshot_valid",
+                    "Whether the cached plugin snapshot is still within its declared TTL",
+                    valid,
+                ),
+            ]
+        };
+        Self { payloads, health }
+    }
+}
+
+pub fn metric_families() -> PluginFamilies {
     let now = Instant::now();
-    let stored: Vec<_> = {
+    let stored = {
         let mut guard = snapshots()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -363,29 +411,7 @@ pub fn metric_families() -> Vec<MetricFamily> {
             .map(|(name, entry)| (name.clone(), entry.clone()))
             .collect()
     };
-    let mut families = Vec::new();
-    let mut ages = Vec::new();
-    let mut valid = Vec::new();
-    for (plugin, entry) in &stored {
-        ages.push((plugin.as_str(), entry.age(now).as_secs_f64()));
-        valid.push((plugin.as_str(), if entry.is_valid(now) { 1.0 } else { 0.0 }));
-        if let Some(payload) = &entry.families {
-            families.extend(payload.iter().cloned());
-        }
-    }
-    if !ages.is_empty() {
-        families.push(health_family(
-            "plugin_snapshot_age_seconds",
-            "Age of the most recently received plugin snapshot",
-            ages,
-        ));
-        families.push(health_family(
-            "plugin_snapshot_valid",
-            "Whether the cached plugin snapshot is still within its declared TTL",
-            valid,
-        ));
-    }
-    families
+    PluginFamilies::from_entries(stored, now)
 }
 
 fn write_ack(stream: &mut UnixStream, ack: &Ack<'_>) -> Result<(), String> {
@@ -685,6 +711,40 @@ mod tests {
         assert!(store.entries["extra"].is_valid(expiry));
         store.expire(expiry + ttl + EXPIRED_HEALTH_RETENTION);
         assert!(store.entries.is_empty());
+    }
+
+    #[test]
+    fn exposition_borrows_immutable_families_and_keeps_snapshot_alive() {
+        let snapshot = snapshot();
+        let family = metric_family(&snapshot.plugin, &snapshot.metrics[0]).unwrap();
+        let payload = Arc::<[MetricFamily]>::from([family]);
+        let now = Instant::now();
+        let mut store = SnapshotStore::default();
+        store
+            .insert(
+                snapshot.plugin.clone(),
+                Duration::from_secs(30),
+                payload.clone(),
+                now,
+            )
+            .unwrap();
+        let view = PluginFamilies::from_entries(
+            store
+                .entries
+                .iter()
+                .map(|(name, entry)| (name.clone(), entry.clone()))
+                .collect(),
+            now,
+        );
+        assert!(std::ptr::eq(view.iter().next().unwrap(), &payload[0]));
+        store.expire(now + Duration::from_secs(30));
+        assert!(store.entries.values().all(|entry| entry.families.is_none()));
+        assert!(std::ptr::eq(view.iter().next().unwrap(), &payload[0]));
+        let expired = PluginFamilies::from_entries(
+            store.entries.into_iter().collect(),
+            now + Duration::from_secs(30),
+        );
+        assert_eq!(expired.iter().count(), 2);
     }
 
     #[test]
