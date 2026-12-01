@@ -6,6 +6,38 @@ use std::path::Path;
 
 const TICK: char = '\x60';
 
+/// Explicit rate semantics for a field in a mixed raw metric family.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldRate {
+    Counter,
+    Bytes,
+    Sectors512,
+    Kibibytes,
+}
+
+impl FieldRate {
+    fn from_catalog_item(item: &str) -> Option<Self> {
+        let annotation = item.rsplit_once(TICK)?.1.trim();
+        match annotation {
+            "(counter)" => Some(Self::Counter),
+            "(byte counter)" => Some(Self::Bytes),
+            "(512-byte sector counter)" => Some(Self::Sectors512),
+            "(KiB counter)" => Some(Self::Kibibytes),
+            _ => None,
+        }
+    }
+
+    pub const fn bits_multiplier(self) -> Option<u64> {
+        match self {
+            Self::Counter => None,
+            Self::Bytes => Some(8),
+            Self::Sectors512 => Some(4096),
+            Self::Kibibytes => Some(8192),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Metric {
     pub name: String,
@@ -21,6 +53,8 @@ pub struct Metric {
     pub fields: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fields_detected: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub field_rates: BTreeMap<String, FieldRate>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -42,6 +76,7 @@ struct Metadata {
     labels: Vec<String>,
     fields: Vec<String>,
     label_values: BTreeMap<String, Vec<String>>,
+    field_rates: BTreeMap<String, FieldRate>,
 }
 
 enum Capture {
@@ -204,19 +239,25 @@ fn parse_catalog_line(
         if value.is_empty() {
             return;
         }
-        match kind {
+        let rate = FieldRate::from_catalog_item(item);
+        let (entry, field) = match kind {
             Capture::Fields(name) => {
-                metadata.entry(name.clone()).or_default().fields.push(value);
+                let entry = metadata.entry(name.clone()).or_default();
+                entry.fields.push(value.clone());
+                (entry, true)
             }
             Capture::LabelValues(name, label) => {
-                metadata
-                    .entry(name.clone())
-                    .or_default()
+                let entry = metadata.entry(name.clone()).or_default();
+                entry
                     .label_values
                     .entry(label.clone())
                     .or_default()
-                    .push(value);
+                    .push(value.clone());
+                (entry, label == "field")
             }
+        };
+        if field && let Some(rate) = rate {
+            let _previous = entry.field_rates.insert(value, rate);
         }
     }
 }
@@ -281,6 +322,7 @@ fn parse_markdown(contents: &str) -> Schema {
                             label_values: BTreeMap::new(),
                             fields: Vec::new(),
                             fields_detected: Vec::new(),
+                            field_rates: BTreeMap::new(),
                         });
                         continue;
                     }
@@ -298,6 +340,7 @@ fn parse_markdown(contents: &str) -> Schema {
             metric.labels.clone_from(&meta.labels);
             metric.fields.clone_from(&meta.fields);
             metric.label_values.clone_from(&meta.label_values);
+            metric.field_rates.clone_from(&meta.field_rates);
             dedupe(&mut metric.labels);
             dedupe(&mut metric.fields);
             for values in metric.label_values.values_mut() {
@@ -603,6 +646,22 @@ mod tests {
             "duplicate documented metric"
         );
         for metric in &schema.metrics {
+            for field in metric.field_rates.keys() {
+                assert!(
+                    metric.labels.iter().any(|label| label == "field"),
+                    "{}: field rate without a field label",
+                    metric.name
+                );
+                assert!(
+                    metric.fields.contains(field)
+                        || metric
+                            .label_values
+                            .get("field")
+                            .is_some_and(|fields| fields.contains(field)),
+                    "{}: rate for undeclared field {field}",
+                    metric.name
+                );
+            }
             for label in metric.label_values.keys() {
                 assert!(
                     metric.labels.contains(label),
