@@ -1879,7 +1879,21 @@
           "idle",
           "irq",
           "softirq",
-          "steal",
+          "steal"
+        ]
+      }
+    },
+    {
+      "name": "cpu_guest_seconds_total",
+      "group": "procfs",
+      "type": "CounterVec",
+      "description": "Guest CPU time in seconds, already included in the primary user and nice CPU counters",
+      "labels": [
+        "cpu",
+        "mode"
+      ],
+      "label_values": {
+        "mode": [
           "guest",
           "guest_nice"
         ]
@@ -4338,6 +4352,7 @@
         "load_average",
         "load_processes",
         "cpu_seconds_total",
+        "cpu_guest_seconds_total",
         "cpu_iowait_seconds",
         "cpu_context_switches_total",
         "cpu_boot_time_seconds",

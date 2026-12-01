@@ -332,6 +332,7 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `load_average` | GaugeVec | System load averages |
 | `load_processes` | GaugeVec | Runnable and total scheduling entities from /proc/loadavg |
 | `cpu_seconds_total` | CounterVec | CPU time spent in seconds |
+| `cpu_guest_seconds_total` | CounterVec | Guest CPU time in seconds, already included in the primary user and nice CPU counters |
 | `cpu_iowait_seconds` | GaugeVec | Raw CPU I/O wait time in seconds; the Linux kernel may decrease this value |
 | `cpu_context_switches_total` | IntCounterVec | Number of context switches since boot |
 | `cpu_boot_time_seconds` | Gauge | Boot time, in seconds since the epoch |
@@ -349,7 +350,7 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `snmp` | GaugeVec | SNMP counters from /proc/net/snmp |
 | `netstat` | GaugeVec | Extended netstat counters from /proc/net/netstat |
 
-CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after hotplug. Values are derived from /proc/stat times in seconds; guest and guest_nice are subtracted from user and nice respectively so CPU modes are disjoint and can be summed. The total accounted time also includes I/O wait, reported separately. `cpu_iowait_seconds` is a separate gauge because Linux explicitly permits iowait to decrease; do not apply counter-reset-aware rate calculations to it. CPU/context-switch/fork counters preserve absolute kernel values and source resets; missing or failed stat snapshots omit counter samples.
+CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after hotplug. Values are raw /proc/stat times in seconds. Guest execution is already included in user/nice, so guest and guest_nice appear only in the separate `cpu_guest_seconds_total` family and are not double-counted when summing primary CPU modes. Total accounted time also includes I/O wait, reported separately. `cpu_iowait_seconds` is a separate gauge because Linux explicitly permits iowait to decrease; do not apply counter-reset-aware rate calculations to it. CPU/context-switch/fork counters preserve absolute kernel values and source resets; missing or failed stat snapshots omit counter samples.
 
 ## cpufreq
 
@@ -658,6 +659,8 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 ### load_processes labels: `kind`
 
 ### cpu_seconds_total labels: `cpu`, `mode`
+
+### cpu_guest_seconds_total labels: `cpu`, `mode`
 
 ### cpu_iowait_seconds labels: `cpu`
 
@@ -1093,6 +1096,9 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 - `irq`
 - `softirq`
 - `steal`
+
+`cpu_guest_seconds_total` label values (`mode`):
+
 - `guest`
 - `guest_nice`
 

@@ -19,6 +19,7 @@ struct ProcfsMetrics {
     load_average: GaugeVec,
     load_processes: GaugeVec,
     cpu_seconds_total: CounterVec,
+    cpu_guest_seconds_total: CounterVec,
     cpu_iowait_seconds: GaugeVec,
     cpu_context_switches_total: IntCounterVec,
     cpu_boot_time_seconds: Gauge,
@@ -77,6 +78,13 @@ impl ProcfsMetrics {
                 registry
             )
             .or_exit("cpu_seconds_total"),
+            cpu_guest_seconds_total: prometheus::register_counter_vec_with_registry!(
+                "cpu_guest_seconds_total",
+                "Guest CPU time in seconds, already included in the primary user and nice CPU counters",
+                &["cpu", "mode"],
+                registry
+            )
+            .or_exit("cpu_guest_seconds_total"),
             cpu_iowait_seconds: prometheus::register_gauge_vec_with_registry!(
                 "cpu_iowait_seconds",
                 "Raw CPU I/O wait time in seconds; the Linux kernel may decrease this value",
@@ -193,6 +201,7 @@ impl ProcfsMetrics {
         self.load_average.reset();
         self.load_processes.reset();
         self.cpu_seconds_total.reset();
+        self.cpu_guest_seconds_total.reset();
         self.cpu_iowait_seconds.reset();
         self.cpu_context_switches_total.reset();
         self.processes_forked_total.reset();
@@ -258,15 +267,6 @@ fn parse_cpu_times<'a>(
     if ticks[..4].iter().any(Option::is_none) {
         return Err(format!("{label} missing mandatory CPU time fields"));
     }
-    // Linux accounts guest execution in both user/nice and guest/guest_nice.
-    // Publish disjoint modes so the sum represents accounted CPU time.
-    for (host, guest) in [(0, 8), (1, 9)] {
-        if let (Some(host_ticks), Some(guest_ticks)) = (ticks[host], ticks[guest]) {
-            ticks[host] = Some(host_ticks.checked_sub(guest_ticks).ok_or_else(|| {
-                format!("{label} guest CPU time exceeds its enclosing host mode")
-            })?);
-        }
-    }
     Ok(CpuTimes { label, ticks })
 }
 
@@ -330,6 +330,7 @@ fn parse_kernel_stats(contents: &str) -> Result<KernelSnapshot<'_>, String> {
 
 fn set_cpu_time(
     counters: &CounterVec,
+    guest: &CounterVec,
     iowait: &GaugeVec,
     cpu: &CpuTimes<'_>,
     ticks_per_second: f64,
@@ -339,13 +340,22 @@ fn set_cpu_time(
             // Convert at the exposition boundary: integer milliseconds per
             // tick would truncate non-divisor frequencies or overflow.
             let seconds = prometheus_u64(ticks) / ticks_per_second;
-            if mode == "iowait" {
-                // Linux explicitly permits iowait to decrease.
-                iowait.with_label_values(&[cpu.label]).set(seconds);
-            } else {
-                counters
+            match mode {
+                "iowait" => {
+                    // Linux explicitly permits iowait to decrease.
+                    iowait.with_label_values(&[cpu.label]).set(seconds);
+                }
+                "guest" | "guest_nice" => {
+                    // This is a subset of the kernel's user/nice time. Keep
+                    // the original counters rather than subtracting two
+                    // independently rounded cumulative observations.
+                    guest
+                        .with_label_values(&[cpu.label, mode])
+                        .set_absolute(seconds)?;
+                }
+                _ => counters
                     .with_label_values(&[cpu.label, mode])
-                    .set_absolute(seconds)?;
+                    .set_absolute(seconds)?,
             }
         }
     }
@@ -451,6 +461,7 @@ fn update_kernel_stats(
     for cpu in &stats.cpus {
         set_cpu_time(
             &metrics.cpu_seconds_total,
+            &metrics.cpu_guest_seconds_total,
             &metrics.cpu_iowait_seconds,
             cpu,
             ticks_per_second,
@@ -1124,9 +1135,14 @@ mod tests {
             &["cpu", "mode"],
         )
         .unwrap();
+        let guest = CounterVec::new(
+            prometheus::Opts::new("test_guest_total", "test"),
+            &["cpu", "mode"],
+        )
+        .unwrap();
         let iowait = GaugeVec::new(prometheus::Opts::new("test_iowait", "test"), &["cpu"]).unwrap();
         for cpu in &snapshot.cpus {
-            set_cpu_time(&metric, &iowait, cpu, 300.0).unwrap();
+            set_cpu_time(&metric, &guest, &iowait, cpu, 300.0).unwrap();
         }
         assert_eq!(metric.with_label_values(&["cpu0", "user"]).get(), 1.0);
         assert_eq!(
@@ -1187,31 +1203,56 @@ mod tests {
             "cpu_context_switches_total"
                 | "processes_forked_total"
                 | "cpu_seconds_total"
+                | "cpu_guest_seconds_total"
                 | "cpu_iowait_seconds"
         )));
     }
 
     #[test]
-    fn guest_cpu_time_is_not_counted_twice() {
+    fn guest_cpu_time_is_separate_from_primary_modes() {
+        let registry = Registry::new();
+        let metrics = ProcfsMetrics::new(&registry);
         let row =
             parse_cpu_times("cpu7", "100 50 20 300 10 5 7 3 40 15".split_whitespace()).unwrap();
+        set_cpu_time(
+            &metrics.cpu_seconds_total,
+            &metrics.cpu_guest_seconds_total,
+            &metrics.cpu_iowait_seconds,
+            &row,
+            1.0,
+        )
+        .unwrap();
+        let families = registry.gather();
+        let primary = families
+            .iter()
+            .find(|f| f.get_name() == "cpu_seconds_total")
+            .unwrap();
+        assert_eq!(primary.get_metric().len(), 7);
+        let sum: f64 = primary
+            .get_metric()
+            .iter()
+            .map(|m| m.get_counter().get_value())
+            .sum();
+        assert_eq!(sum, 485.0);
+        let guest = families
+            .iter()
+            .find(|f| f.get_name() == "cpu_guest_seconds_total")
+            .unwrap();
+        assert_eq!(guest.get_metric().len(), 2);
         assert_eq!(
-            row.ticks,
-            [
-                Some(60),
-                Some(35),
-                Some(20),
-                Some(300),
-                Some(10),
-                Some(5),
-                Some(7),
-                Some(3),
-                Some(40),
-                Some(15)
-            ]
+            metrics
+                .cpu_guest_seconds_total
+                .with_label_values(&["cpu7", "guest"])
+                .get(),
+            40.0
         );
-        assert_eq!(row.ticks.into_iter().flatten().sum::<u64>(), 495);
-        assert!(parse_cpu_times("cpu7", "10 0 0 0 0 0 0 0 11 0".split_whitespace()).is_err());
+        assert_eq!(
+            metrics
+                .cpu_iowait_seconds
+                .with_label_values(&["cpu7"])
+                .get(),
+            10.0
+        );
     }
 
     #[test]
