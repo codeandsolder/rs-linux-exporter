@@ -463,7 +463,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(
                 expressions.iter().any(|expr| expr.starts_with("rate(")
-                    && expr.contains(counter)
+                    && selects_field(expr, counter)
                     && multiplier.is_none_or(|value| expr.ends_with(&format!(" * {value}")))),
                 "{name}: {expressions:?}"
             );
