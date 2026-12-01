@@ -1,10 +1,10 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
 use crate::sysfs::AttributeAvailability::{Optional, Required};
-use crate::sysfs::{numbered_name, observe_attribute, parse_signed_display_u32, scan_entries};
+use crate::sysfs::{
+    numbered_name, observe_attribute, parse_signed_display_u32, scan_named_directory,
+};
 use prometheus::{GaugeVec, Registry};
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -153,19 +153,9 @@ fn metrics() -> &'static WatchdogMetrics {
 
 fn update_metrics_from_path(metrics: &WatchdogMetrics, root: &Path) -> CollectionReport {
     metrics.reset();
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return CollectionReport::success(),
-        Err(_) => return CollectionReport::error(),
-    };
-    scan_entries(entries, |entry, report| {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            report.record_error();
-            return;
-        };
+    scan_named_directory(root, Optional(&[]), |name, path, report| {
         if numbered_name(name, "watchdog") {
-            metrics.collect_device(&entry.path(), name, report);
+            metrics.collect_device(path, name, report);
         }
     })
 }
@@ -177,6 +167,7 @@ pub fn update_metrics() -> CollectionReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn reads_watchdog_sysfs_shape_and_preserves_partial_devices() {

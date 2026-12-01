@@ -137,7 +137,7 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 | Metric | Type | Description |
 |---|---|---|
 | `os_info` | GaugeVec | Operating-system identity from `/etc/os-release` or `/usr/lib/os-release` |
-| `os_version` | GaugeVec | Numeric major.minor prefix of `VERSION_ID` when present |
+| `os_version_component` | GaugeVec | Numeric component of the leading dot-separated operating-system VERSION_ID, indexed from zero |
 | `os_support_end_timestamp_seconds` | GaugeVec | Operating-system support-end date as a Unix timestamp when present |
 
 ## dmi
@@ -422,7 +422,10 @@ The hwmon chip label identifies the driver name; chip_id is the canonical sysfs 
 | `mdraid_array_state` | GaugeVec | MD RAID array state (1 for current state label) |
 | `mdraid_array_disks` | GaugeVec | MD RAID array disk counts by role |
 | `mdraid_array_degraded` | GaugeVec | MD RAID array degraded state (1 if degraded) |
+| `mdraid_array_sync_state` | GaugeVec | MD RAID current synchronization action and phase |
 | `mdraid_array_sync_progress` | GaugeVec | MD RAID array sync action progress (0-1) |
+
+Array state and geometry are read from the kernel's /sys/block device md directories. Disk roles are `configured`, `previous_configured` (during a geometry-changing reshape) and `degraded` (missing devices, where the kernel exposes that attribute). Unknown degradation is omitted, not reported as healthy. Sync state identifies the current action and phase (none, delayed, running, unknown); progress is emitted only for a valid sector fraction under an unchanged action.
 
 ## netdev_sysfs
 
@@ -909,7 +912,7 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 
 ### os_info labels: `build_id`, `id`, `id_like`, `image_id`, `image_version`, `name`, `pretty_name`, `variant`, `variant_id`, `version`, `version_codename`, `version_id`
 
-### os_version labels: `id`, `id_like`, `name`
+### os_version_component labels: `id`, `id_like`, `name`, `component`
 
 ### dmi_info labels: `bios_date`, `bios_release`, `bios_vendor`, `bios_version`, `board_asset_tag`, `board_name`, `board_serial`, `board_vendor`, `board_version`, `chassis_asset_tag`, `chassis_serial`, `chassis_vendor`, `chassis_version`, `product_family`, `product_name`, `product_serial`, `product_sku`, `product_uuid`, `product_version`, `system_vendor`
 
@@ -1831,7 +1834,22 @@ Common section prefixes include:
 `mdraid_array_state`: `array`, `state`, `level`
 `mdraid_array_disks`: `array`, `role`
 `mdraid_array_degraded`: `array`
+`mdraid_array_sync_state`: `array`, `action`, `phase`
 `mdraid_array_sync_progress`: `array`, `action`
+
+`mdraid_array_disks` label values (`role`):
+
+- `configured`
+- `previous_configured`
+- `degraded`
+
+`mdraid_array_sync_state` label values (`phase`):
+
+- `none`
+- `delayed`
+- `running`
+- `unknown`
+
 `numa_node_memory_bytes`: `node`, `type`
 `numa_node_hugepages`: `node`, `type`
 `numa_node_stat_pages`: `node`, `type`
