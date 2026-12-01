@@ -200,7 +200,7 @@ impl Serialize for JsonFamilies<'_> {
     }
 }
 
-pub(crate) fn json_from_families(families: &[&MetricFamily]) -> Result<String, RenderError> {
+pub fn json_from_families(families: &[&MetricFamily]) -> Result<String, RenderError> {
     serde_json::to_string(&JsonFamilies(families)).map_err(RenderError::Json)
 }
 
