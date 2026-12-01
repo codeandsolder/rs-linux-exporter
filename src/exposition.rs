@@ -188,10 +188,10 @@ impl Serialize for JsonFamilies<'_> {
                         metric.get_untyped().get_value(),
                     )?,
                     MetricType::HISTOGRAM => {
-                        json_histogram(&mut samples, name, labels, metric.get_histogram())?
+                        json_histogram(&mut samples, name, labels, metric.get_histogram())?;
                     }
                     MetricType::SUMMARY => {
-                        json_summary(&mut samples, name, labels, metric.get_summary())?
+                        json_summary(&mut samples, name, labels, metric.get_summary())?;
                     }
                 }
             }
