@@ -82,7 +82,7 @@ fn metrics() -> &'static DmiMetrics {
 fn field_availability(filename: &str) -> AttributeAvailability<'static> {
     match filename {
         "board_serial" | "chassis_serial" | "product_serial" | "product_uuid" => {
-            Optional(&[Errno::ACCES, Errno::PERM])
+            Optional(&[Errno::ACCESS, Errno::PERM])
         }
         _ => Optional(&[]),
     }
@@ -159,7 +159,7 @@ mod tests {
                 filename,
                 "board_serial" | "chassis_serial" | "product_serial" | "product_uuid"
             );
-            assert_eq!(errnos.contains(&Errno::ACCES), restricted);
+            assert_eq!(errnos.contains(&Errno::ACCESS), restricted);
         }
     }
 }
