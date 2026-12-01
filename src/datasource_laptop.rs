@@ -1,7 +1,7 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::sysfs::AttributeAvailability::{Optional, Required};
-use crate::sysfs::{numbered_name, observe_attribute, scan_entries};
+use crate::sysfs::{numbered_name, observe_attribute, scan_entries, scan_named_directory};
 use prometheus::{Gauge, GaugeVec, Registry};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -70,25 +70,10 @@ fn is_internal_connector(name: &str) -> bool {
 
 fn update_lids(root: &Path, metrics: &LaptopMetrics) -> CollectionReport {
     metrics.lid_closed.reset();
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return CollectionReport::success();
-        }
-        Err(_) => return CollectionReport::error(),
-    };
-    scan_entries(entries, |entry, report| {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            report.record_error();
-            return;
-        };
-        if let Some(state) = observe_attribute(
-            &entry.path().join("state"),
-            Required,
-            parse_lid_state,
-            report,
-        ) {
+    scan_named_directory(root, Optional(&[]), |name, path, report| {
+        if let Some(state) =
+            observe_attribute(&path.join("state"), Required, parse_lid_state, report)
+        {
             metrics
                 .lid_closed
                 .with_label_values(&[name])

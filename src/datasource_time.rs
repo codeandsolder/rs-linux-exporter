@@ -1,10 +1,8 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
-use crate::sysfs::AttributeAvailability::Required;
-use crate::sysfs::{numbered_name, observe_attribute, scan_entries};
+use crate::sysfs::AttributeAvailability::{Optional, Required};
+use crate::sysfs::{numbered_name, observe_attribute, scan_named_directory};
 use prometheus::{Gauge, GaugeVec, Registry};
-use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,19 +87,9 @@ fn metrics() -> &'static TimeMetrics {
 fn update_clocksources(metrics: &TimeMetrics, root: &Path) -> CollectionReport {
     metrics.clocksource_available.reset();
     metrics.clocksource_current.reset();
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return CollectionReport::success(),
-        Err(_) => return CollectionReport::error(),
-    };
-    scan_entries(entries, |entry, report| {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            report.record_error();
-            return;
-        };
+    scan_named_directory(root, Optional(&[]), |name, path, report| {
         if numbered_name(name, "clocksource") {
-            metrics.collect_device(&entry.path(), name, report);
+            metrics.collect_device(path, name, report);
         }
     })
 }
@@ -122,6 +110,7 @@ pub fn update_metrics() -> CollectionReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::Duration;
 
     #[test]
