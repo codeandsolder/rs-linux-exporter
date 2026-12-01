@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     RenderError, app_config, authorize_metrics_request, collect_and_render, exposition,
-    metrics_requests_total, render_text_with_push_health, runtime,
+    metrics_requests_total, runtime,
 };
 
 // The exporter has one serialized collector; thousands of idle connections
@@ -69,7 +69,7 @@ pub async fn handle_request<B>(request: Request<B>, peer: SocketAddr) -> HttpRes
                 ) = if path == "/metrics" {
                     (
                         "/metrics",
-                        render_text_with_push_health,
+                        exposition::render_text,
                         "text/plain; charset=utf-8",
                     )
                 } else {
