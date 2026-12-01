@@ -4089,7 +4089,14 @@
       "labels": [
         "array",
         "role"
-      ]
+      ],
+      "label_values": {
+        "role": [
+          "configured",
+          "previous_configured",
+          "degraded"
+        ]
+      }
     },
     {
       "name": "mdraid_array_degraded",
@@ -4109,7 +4116,15 @@
         "array",
         "action",
         "phase"
-      ]
+      ],
+      "label_values": {
+        "phase": [
+          "none",
+          "delayed",
+          "running",
+          "unknown"
+        ]
+      }
     },
     {
       "name": "mdraid_array_sync_progress",

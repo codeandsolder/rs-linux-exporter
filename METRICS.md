@@ -1831,6 +1831,20 @@ Common section prefixes include:
 `mdraid_array_degraded`: `array`
 `mdraid_array_sync_state`: `array`, `action`, `phase`
 `mdraid_array_sync_progress`: `array`, `action`
+
+`mdraid_array_disks` label values (`role`):
+
+- `configured`
+- `previous_configured`
+- `degraded`
+
+`mdraid_array_sync_state` label values (`phase`):
+
+- `none`
+- `delayed`
+- `running`
+- `unknown`
+
 `numa_node_memory_bytes`: `node`, `type`
 `numa_node_hugepages`: `node`, `type`
 `numa_node_stat_pages`: `node`, `type`
