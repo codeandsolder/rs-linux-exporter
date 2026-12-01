@@ -419,6 +419,14 @@ mod tests {
         Ok(())
     }
 
+    fn selects_field(expression: &str, field: &str) -> bool {
+        let selector = Regex::new(r#"field(=~|!~)("(?:\\.|[^"\\])*")"#).unwrap();
+        let captures = selector.captures(expression).unwrap();
+        let matcher: String = serde_json::from_str(&captures[2]).unwrap();
+        let matches = Regex::new(&matcher).unwrap().is_match(field);
+        matches == (&captures[1] == "=~")
+    }
+
     #[test]
     fn rates_are_explicit_and_unclassified_fields_remain_raw() -> io::Result<()> {
         let schema = schema::generate(&schema::repository_test_root()?.join("METRICS.md"), false)?;
@@ -462,13 +470,13 @@ mod tests {
             assert!(
                 expressions
                     .iter()
-                    .any(|expr| !expr.starts_with("rate(") && expr.contains("field!~")),
+                    .any(|expr| !expr.starts_with("rate(") && selects_field(expr, gauge)),
                 "{name}: {expressions:?}"
             );
             assert!(
                 !expressions
                     .iter()
-                    .any(|expr| expr.starts_with("rate(") && expr.contains(gauge)),
+                    .any(|expr| expr.starts_with("rate(") && selects_field(expr, gauge)),
                 "{name}: {expressions:?}"
             );
         }
