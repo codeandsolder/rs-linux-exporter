@@ -4101,6 +4101,17 @@
       ]
     },
     {
+      "name": "mdraid_array_sync_state",
+      "group": "mdraid",
+      "type": "GaugeVec",
+      "description": "MD RAID current synchronization action and phase",
+      "labels": [
+        "array",
+        "action",
+        "phase"
+      ]
+    },
+    {
       "name": "mdraid_array_sync_progress",
       "group": "mdraid",
       "type": "GaugeVec",
@@ -5149,6 +5160,7 @@
         "mdraid_array_state",
         "mdraid_array_disks",
         "mdraid_array_degraded",
+        "mdraid_array_sync_state",
         "mdraid_array_sync_progress"
       ]
     },

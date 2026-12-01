@@ -419,7 +419,10 @@ The hwmon chip label identifies the driver name; chip_id is the canonical sysfs 
 | `mdraid_array_state` | GaugeVec | MD RAID array state (1 for current state label) |
 | `mdraid_array_disks` | GaugeVec | MD RAID array disk counts by role |
 | `mdraid_array_degraded` | GaugeVec | MD RAID array degraded state (1 if degraded) |
+| `mdraid_array_sync_state` | GaugeVec | MD RAID current synchronization action and phase |
 | `mdraid_array_sync_progress` | GaugeVec | MD RAID array sync action progress (0-1) |
+
+Array state and geometry are read from the kernel's /sys/block device md directories. Disk roles are `configured`, `previous_configured` (during a geometry-changing reshape) and `degraded` (missing devices, where the kernel exposes that attribute). Unknown degradation is omitted, not reported as healthy. Sync state identifies the current action and phase (none, delayed, running, unknown); progress is emitted only for a valid sector fraction under an unchanged action.
 
 ## netdev_sysfs
 
@@ -1826,6 +1829,7 @@ Common section prefixes include:
 `mdraid_array_state`: `array`, `state`, `level`
 `mdraid_array_disks`: `array`, `role`
 `mdraid_array_degraded`: `array`
+`mdraid_array_sync_state`: `array`, `action`, `phase`
 `mdraid_array_sync_progress`: `array`, `action`
 `numa_node_memory_bytes`: `node`, `type`
 `numa_node_hugepages`: `node`, `type`
