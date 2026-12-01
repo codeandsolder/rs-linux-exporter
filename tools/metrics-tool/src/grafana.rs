@@ -1,7 +1,7 @@
-use super::schema::{Metric, Schema};
+use super::schema::{FieldRate, Metric, Schema};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io;
 
@@ -86,7 +86,7 @@ fn selector(metric: &str, opts: &Options) -> String {
     format!("{{{}}}", pairs.join(","))
 }
 fn legend(metric: &Metric) -> String {
-    let mut parts = vec!["{{__name__}}".to_owned()];
+    let mut parts = vec![metric.name.clone()];
     parts.extend(
         metric
             .labels
@@ -108,22 +108,78 @@ fn target(index: usize, expr: &str, legend: &str, opts: &Options, uid: &str) -> 
         "range": true, "instant": false, "editorMode": "code"
     })
 }
-fn auto_rate(metric: &Metric, opts: &Options) -> bool {
-    !opts.enabled(Switch::DisableRate)
-        && (metric.name.ends_with("_total")
-            || metric.kind.starts_with("Counter")
-            || matches!(
-                metric.name.as_str(),
-                "conntrack"
-                    | "diskstats"
-                    | "netdev"
-                    | "netstat"
-                    | "rapl_energy_joules"
-                    | "snmp"
-                    | "softnet"
-                    | "vmstat"
-            ))
+fn counter_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "Counter" | "CounterVec" | "IntCounter" | "IntCounterVec"
+    )
 }
+
+fn field_selector(select: &str, fields: &[&str], negate: bool) -> String {
+    let matcher = fields
+        .iter()
+        .map(|field| regex::escape(field))
+        .collect::<Vec<_>>()
+        .join("|");
+    let operator = if negate { "!~" } else { "=~" };
+    // Quote the escaped regular expression as a PromQL string literal.
+    let matcher = json!(format!("^({matcher})$"));
+    format!(
+        "{},field{operator}{matcher}}}",
+        select.trim_end_matches('}')
+    )
+}
+
+fn rate_expression(select: &str, window: &str, rate: FieldRate) -> String {
+    let mut expression = format!("rate({select}[{window}])");
+    if let Some(multiplier) = rate.bits_multiplier() {
+        let _ = write!(expression, " * {multiplier}");
+    }
+    expression
+}
+
+fn append_metric_targets(targets: &mut Vec<Value>, metric: &Metric, opts: &Options, uid: &str) {
+    let select = selector(&metric.name, opts);
+    let legend = legend(metric);
+    if opts.enabled(Switch::DisableRate) {
+        targets.push(target(targets.len(), &select, &legend, opts, uid));
+        return;
+    }
+    let counter = counter_kind(&metric.kind);
+    let mut groups = BTreeMap::<FieldRate, Vec<&str>>::new();
+    for (field, rate) in &metric.field_rates {
+        groups.entry(*rate).or_default().push(field);
+    }
+    for (rate, fields) in groups {
+        let selection = field_selector(&select, &fields, false);
+        let expression = rate_expression(&selection, &opts.rate_window, rate);
+        let name = if rate.bits_multiplier().is_some() {
+            format!("{legend} (bits/s)")
+        } else {
+            legend.clone()
+        };
+        targets.push(target(targets.len(), &expression, &name, opts, uid));
+    }
+    // Unknown or unclassified fields of a raw mixed family remain raw, even
+    // if every currently known field happens to be cumulative.
+    let remaining = if metric.field_rates.is_empty() {
+        select
+    } else {
+        let fields = metric
+            .field_rates
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        field_selector(&select, &fields, true)
+    };
+    let expression = if counter {
+        rate_expression(&remaining, &opts.rate_window, FieldRate::Counter)
+    } else {
+        remaining
+    };
+    targets.push(target(targets.len(), &expression, &legend, opts, uid));
+}
+
 pub fn panel(title: &str, metrics: &[&Metric], opts: &Options, uid: &str) -> Value {
     let mut sorted = metrics.to_vec();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
@@ -132,71 +188,7 @@ pub fn panel(title: &str, metrics: &[&Metric], opts: &Options, uid: &str) -> Val
         if metric.name.is_empty() {
             continue;
         }
-        let select = selector(&metric.name, opts);
-        let legend = legend(metric);
-        if auto_rate(metric, opts) {
-            let fields = if metric.fields.is_empty() {
-                &metric.fields_detected
-            } else {
-                &metric.fields
-            };
-            if !fields.is_empty() {
-                let bytes = fields
-                    .iter()
-                    .filter(|field| {
-                        let lower = field.to_ascii_lowercase();
-                        ["byte", "bytes", "octet"]
-                            .iter()
-                            .any(|part| lower.contains(part))
-                    })
-                    .map(String::as_str)
-                    .collect::<BTreeSet<_>>();
-                if !bytes.is_empty() {
-                    let escaped = bytes
-                        .into_iter()
-                        .map(regex::escape)
-                        .collect::<Vec<_>>()
-                        .join("|");
-                    let matcher = format!("^({escaped})$");
-                    let byte_sel =
-                        format!("{},field=~\"{matcher}\"}}", select.trim_end_matches('}'));
-                    let byte_expr = format!("rate({byte_sel}[{}]) * 8", opts.rate_window);
-                    targets.push(target(
-                        targets.len(),
-                        &byte_expr,
-                        &format!("{legend} (bits/s)"),
-                        opts,
-                        uid,
-                    ));
-                    let non_bytes = fields.iter().any(|f| {
-                        !["byte", "bytes", "octet"]
-                            .iter()
-                            .any(|s| f.to_ascii_lowercase().contains(s))
-                    });
-                    if non_bytes {
-                        let other_sel =
-                            format!("{},field!~\"{matcher}\"}}", select.trim_end_matches('}'));
-                        targets.push(target(
-                            targets.len(),
-                            &format!("rate({other_sel}[{}])", opts.rate_window),
-                            &legend,
-                            opts,
-                            uid,
-                        ));
-                    }
-                    continue;
-                }
-            }
-            targets.push(target(
-                targets.len(),
-                &format!("rate({select}[{}])", opts.rate_window),
-                &legend,
-                opts,
-                uid,
-            ));
-        } else {
-            targets.push(target(targets.len(), &select, &legend, opts, uid));
-        }
+        append_metric_targets(&mut targets, metric, opts, uid);
     }
     json!({
         "type": "timeseries", "title": title,
@@ -398,6 +390,7 @@ pub fn generate(schema: &Schema, opts: &Options) -> io::Result<String> {
 mod tests {
     use super::*;
     use crate::schema;
+    use std::collections::BTreeSet;
     #[test]
     fn ndjson_is_compact_even_with_pretty_enabled() -> io::Result<()> {
         let schema = schema::generate(&schema::repository_test_root()?.join("METRICS.md"), false)?;
@@ -427,24 +420,80 @@ mod tests {
     }
 
     #[test]
-    fn byte_fields_split_bits_and_non_bytes() -> io::Result<()> {
-        let schema = schema::generate(&schema::repository_test_root()?.join("METRICS.md"), true)?;
-        let mut opts = Options::default();
-        opts.sections.push("procfs".to_owned());
-        opts.enable(Switch::All);
-        opts.format = "array".to_owned();
-        let generated: Value =
-            serde_json::from_str(&generate(&schema, &opts)?).map_err(io::Error::other)?;
-        let targets = generated
-            .as_array()
-            .and_then(|arr| arr.first())
-            .and_then(|panel| panel["targets"].as_array())
-            .ok_or_else(|| invalid("Expected targets"))?;
-        assert!(targets.iter().any(|target| {
-            target["expr"]
+    fn rates_are_explicit_and_unclassified_fields_remain_raw() -> io::Result<()> {
+        let schema = schema::generate(&schema::repository_test_root()?.join("METRICS.md"), false)?;
+        let opts = Options::default();
+        for (name, gauge, counter, multiplier) in [
+            ("diskstats", "in_progress", "sectors_read", Some(4096)),
+            ("netdev", "future_field", "recv_bytes", Some(8)),
+            (
+                "softnet",
+                "softnet_input_qlen",
+                "softnet_processed_counter",
+                None,
+            ),
+            ("snmp", "tcp_max_conn", "tcp_active_opens", None),
+            (
+                "netstat",
+                "mp_tcp_ext_mp_curr_estab",
+                "tcp_ext_syncookies_sent",
+                None,
+            ),
+            ("vmstat", "nr_free_pages", "pgpgin", Some(8192)),
+        ] {
+            let metric = schema
+                .metrics
+                .iter()
+                .find(|m| m.name == name)
+                .ok_or_else(|| invalid(name))?;
+            let result = panel(name, &[metric], &opts, "test");
+            let expressions = result["targets"]
+                .as_array()
+                .ok_or_else(|| invalid("targets"))?
+                .iter()
+                .filter_map(|t| t["expr"].as_str())
+                .collect::<Vec<_>>();
+            assert!(
+                expressions.iter().any(|expr| expr.starts_with("rate(")
+                    && expr.contains(counter)
+                    && multiplier.is_none_or(|value| expr.ends_with(&format!(" * {value}")))),
+                "{name}: {expressions:?}"
+            );
+            assert!(
+                expressions
+                    .iter()
+                    .any(|expr| !expr.starts_with("rate(") && expr.contains("field!~")),
+                "{name}: {expressions:?}"
+            );
+            assert!(
+                !expressions
+                    .iter()
+                    .any(|expr| expr.starts_with("rate(") && expr.contains(gauge)),
+                "{name}: {expressions:?}"
+            );
+        }
+        let rapl = schema
+            .metrics
+            .iter()
+            .find(|m| m.name == "rapl_energy_joules")
+            .ok_or_else(|| invalid("rapl"))?;
+        let result = panel("rapl", &[rapl], &opts, "test");
+        assert!(
+            result["targets"][0]["expr"]
                 .as_str()
-                .is_some_and(|expr| expr.contains(" * 8"))
-        }));
+                .is_some_and(|expr| !expr.starts_with("rate("))
+        );
+        let counter = schema
+            .metrics
+            .iter()
+            .find(|m| m.name == "metrics_requests_total")
+            .ok_or_else(|| invalid("counter"))?;
+        let result = panel("requests", &[counter], &opts, "test");
+        assert!(
+            result["targets"][0]["expr"]
+                .as_str()
+                .is_some_and(|expr| expr.starts_with("rate("))
+        );
         Ok(())
     }
 }
