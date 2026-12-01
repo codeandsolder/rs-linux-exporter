@@ -44,6 +44,7 @@ impl WatchdogMetrics {
             pretimeout_seconds: gauge(
                 "watchdog_pretimeout_seconds",
                 "Watchdog pretimeout in seconds.",
+                registry,
             ),
             access_cs0: gauge(
                 "watchdog_access_cs0",
