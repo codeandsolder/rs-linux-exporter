@@ -238,7 +238,7 @@ mod tests {
         let mut names = Vec::new();
         let report =
             scan_named_directory(dir.path(), AttributeAvailability::Required, |name, _, _| {
-                names.push(name.to_owned())
+                names.push(name.to_owned());
             });
         assert_eq!(names, ["absent"]);
         assert_eq!(report.error_count(), 1);

@@ -317,7 +317,10 @@ mod tests {
         let deadline = start + Duration::from_secs(10);
         assert_eq!(command_timeout(deadline, start), Some(COMMAND_TIMEOUT));
         assert_eq!(
-            command_timeout(deadline, deadline - Duration::from_millis(5)),
+            command_timeout(
+                deadline,
+                deadline.checked_sub(Duration::from_millis(5)).unwrap()
+            ),
             Some(Duration::from_millis(5)),
         );
         assert_eq!(command_timeout(deadline, deadline), None);

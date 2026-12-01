@@ -506,7 +506,7 @@ fn repository_root(start: &Path) -> Option<&Path> {
 }
 
 #[cfg(test)]
-pub(crate) fn repository_test_root() -> io::Result<std::path::PathBuf> {
+pub fn repository_test_root() -> io::Result<std::path::PathBuf> {
     let cwd = std::env::current_dir()?;
     repository_root(&cwd).map(Path::to_path_buf).ok_or_else(|| {
         io::Error::new(

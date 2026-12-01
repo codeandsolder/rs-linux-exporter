@@ -648,7 +648,7 @@ mod tests {
     fn hung_mount_cannot_delay_other_samples_or_spawn_again() {
         static BLOCKED: AtomicUsize = AtomicUsize::new(0);
         static RELEASE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        fn collect(mount: &Mount) -> Result<Sample, String> {
+        fn sample(mount: &Mount) -> Sample {
             if mount.id == 1 {
                 let _previous = BLOCKED.fetch_add(1, Ordering::SeqCst);
                 let deadline = Instant::now() + Duration::from_secs(3);
@@ -656,11 +656,12 @@ mod tests {
                     thread::sleep(Duration::from_millis(1));
                 }
             }
-            Ok(Sample {
+            Sample {
                 values: [1.0; 7],
                 timestamp_seconds: 1.0,
-            })
+            }
         }
+        let collect = |mount: &Mount| Ok(sample(mount));
         let mut jobs = MountJobs::new();
         let mounts = [mount(1, "/hung"), mount(2, "/healthy")];
         let start = Instant::now();

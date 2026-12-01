@@ -413,7 +413,7 @@ async fn push_delivers_timestamped_gzip_without_a_scrape() {
         .await
         .expect("bind push receiver");
     let receiver_port = receiver.local_addr().expect("receiver address").port();
-    let (send, mut received) = tokio::sync::mpsc::channel(1);
+    let (send, mut deliveries) = tokio::sync::mpsc::channel(1);
     let receiver_task = tokio::spawn(async move {
         let (connection, _) = receiver.accept().await.expect("accept push");
         let service = service_fn(|request: hyper::Request<hyper::body::Incoming>| {
@@ -448,7 +448,7 @@ async fn push_delivers_timestamped_gzip_without_a_scrape() {
     );
     let _server = spawn_server(dir, port);
     // No HTTP scrape is made: the push sampler must collect independently.
-    let (parts, compressed) = tokio::time::timeout(Duration::from_secs(30), received.recv())
+    let (parts, compressed) = tokio::time::timeout(Duration::from_secs(30), deliveries.recv())
         .await
         .expect("push delivery deadline")
         .expect("receiver closed");

@@ -354,10 +354,9 @@ mod tests {
                 .get(),
             1.0
         );
-        assert!(
-            prometheus::core::Collector::collect(&metrics.sync_progress)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.sync_progress)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
         fs::remove_dir_all(dir.path().join("md127")).unwrap();
         assert_eq!(
