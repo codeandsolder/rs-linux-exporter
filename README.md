@@ -109,7 +109,7 @@ If sensors are missing:
 
 See [lm_sensors ArchWiki](https://wiki.archlinux.org/title/Lm_sensors) for detailed guidance.
 
-HTTP admission is bounded to 128 live connections and 16 concurrent HTTP/2 streams per connection. Excess TCP connections remain in the kernel listen backlog until a slot is available.
+HTTP admission is bounded to 128 live connections and 16 concurrent HTTP/2 streams per connection. Excess TCP connections remain in the kernel listen backlog until a slot is available. The first complete HTTP request must arrive within 30 seconds after the transport handshake, including protocol detection and HTTP/2 setup; established connections retain their normal keepalive behavior.
 
 ## Configuration
 

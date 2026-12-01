@@ -14,6 +14,7 @@ use std::{convert::Infallible, io, net::SocketAddr, pin::Pin, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::{TcpListener, TcpStream},
+    sync::Notify,
     task::JoinSet,
 };
 
@@ -26,6 +27,7 @@ use crate::{
 // or multiplexed scrapes cannot improve throughput. Bound both resources.
 const MAX_HTTP_CONNECTIONS: usize = 128;
 const MAX_HTTP2_STREAMS: u32 = 16;
+const HTTP_HEADER_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub type HttpResponse = Response<Full<Bytes>>;
 
@@ -119,24 +121,44 @@ pub fn load_tls(cert: &str, key: &str) -> Result<SslAcceptor, Box<dyn std::error
 async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     peer: SocketAddr,
+    initial_request_timeout: Duration,
 ) {
-    let service = service_fn(move |request| async move {
-        Ok::<_, Infallible>(handle_request(request, peer).await)
+    let first_request = Notify::new();
+    let service = service_fn(|request| {
+        // Hyper invokes the service only after parsing complete request
+        // headers, including the HTTP/2 handshake and initial stream.
+        first_request.notify_one();
+        async move { Ok::<_, Infallible>(handle_request(request, peer).await) }
     });
     let mut builder = Builder::new(TokioExecutor::new());
     let _ = builder
         .http1()
         .timer(TokioTimer::new())
-        .header_read_timeout(Duration::from_secs(30));
+        .header_read_timeout(HTTP_HEADER_TIMEOUT);
     let _ = builder
         .http2()
         .timer(TokioTimer::new())
         .max_concurrent_streams(MAX_HTTP2_STREAMS)
         .keep_alive_interval(Duration::from_secs(30))
         .keep_alive_timeout(Duration::from_secs(10));
-    if let Err(error) = builder
-        .serve_connection(TokioIo::new(stream), service)
-        .await
+    // Hyper's auto protocol detector reads the preface before its HTTP/1
+    // header timer starts. Bound admission through the first actual request,
+    // including incomplete HTTP/2 handshakes, without imposing a lifetime
+    // limit on connections that have made progress.
+    let connection = builder.serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    let result = tokio::select! {
+        biased;
+        result = &mut connection => result,
+        () = first_request.notified() => connection.await,
+        () = tokio::time::sleep(initial_request_timeout) => {
+            if runtime::debug_enabled() {
+                eprintln!("HTTP initial request from {peer} timed out");
+            }
+            return;
+        }
+    };
+    if let Err(error) = result
         && runtime::debug_enabled()
     {
         eprintln!("HTTP connection from {peer} ended: {error}");
@@ -145,7 +167,7 @@ async fn serve_connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
 
 async fn accept_connection(stream: TcpStream, peer: SocketAddr, acceptor: Option<SslAcceptor>) {
     let Some(acceptor) = acceptor else {
-        serve_connection(stream, peer).await;
+        serve_connection(stream, peer, HTTP_HEADER_TIMEOUT).await;
         return;
     };
     let handshake = async {
@@ -158,7 +180,7 @@ async fn accept_connection(stream: TcpStream, peer: SocketAddr, acceptor: Option
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(stream)
     };
     match tokio::time::timeout(Duration::from_secs(10), handshake).await {
-        Ok(Ok(stream)) => serve_connection(stream, peer).await,
+        Ok(Ok(stream)) => serve_connection(stream, peer, HTTP_HEADER_TIMEOUT).await,
         Ok(Err(error)) => {
             if runtime::debug_enabled() {
                 eprintln!("TLS handshake from {peer}: {error}");
@@ -215,6 +237,64 @@ async fn serve_listener(
 mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn idle_and_partial_protocol_prefaces_release_admission_slots() {
+        let peer = SocketAddr::from(([127, 0, 0, 1], 12345));
+        for prefix in [b"".as_slice(), b"PRI * HT", b"GET / HTTP/1.1\r\nHost:"] {
+            let (mut client, server) = tokio::io::duplex(128);
+            client.write_all(prefix).await.unwrap();
+            tokio::time::timeout(
+                Duration::from_secs(2),
+                serve_connection(server, peer, Duration::from_millis(25)),
+            )
+            .await
+            .expect("incomplete initial request expired");
+            let mut byte = [0];
+            assert_eq!(client.read(&mut byte).await.unwrap(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_request_deadline_does_not_limit_established_connections() {
+        use http_body_util::{BodyExt as _, Empty};
+        let (client, server) = tokio::io::duplex(4096);
+        let peer = SocketAddr::from(([127, 0, 0, 1], 12345));
+        let initial_timeout = Duration::from_secs(1);
+        let server = tokio::spawn(serve_connection(server, peer, initial_timeout));
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(client))
+            .await
+            .unwrap();
+        let connection = tokio::spawn(connection);
+        for delay in [Duration::ZERO, initial_timeout + Duration::from_millis(20)] {
+            tokio::time::sleep(delay).await;
+            let request = Request::builder()
+                .uri("/")
+                .header(header::HOST, "localhost")
+                .body(Empty::<Bytes>::new())
+                .unwrap();
+            let response =
+                tokio::time::timeout(Duration::from_secs(3), sender.send_request(request))
+                    .await
+                    .unwrap()
+                    .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                response.into_body().collect().await.unwrap().to_bytes(),
+                Bytes::from_static(b"rs-linux-exporter: /metrics")
+            );
+        }
+        drop(sender);
+        tokio::time::timeout(Duration::from_secs(2), connection)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 
     #[tokio::test]
     async fn connection_admission_waits_for_an_existing_slot() {
