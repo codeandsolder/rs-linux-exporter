@@ -335,7 +335,7 @@ mod tests {
         assert_eq!(
             families
                 .iter()
-                .find(|f| f.get_name() == "mdraid_array_degraded")
+                .find(|f| f.name() == "mdraid_array_degraded")
                 .unwrap()
                 .get_metric()
                 .len(),
@@ -368,7 +368,7 @@ mod tests {
             registry
                 .gather()
                 .iter()
-                .all(|f| f.get_name() != "mdraid_array_degraded")
+                .all(|f| f.name() != "mdraid_array_degraded")
         );
     }
 }
