@@ -918,7 +918,7 @@ dependencies = [
 [[package]]
 name = "prometheus"
 version = "0.14.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fprometheus-text#c9b6d1e5e7f6f1d0ea9b24805bd66f62427e9ffb"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fprometheus-text#4608bed6d08e4d89a72d376cb314857f64533de9"
 dependencies = [
  "cfg-if",
  "fnv",
