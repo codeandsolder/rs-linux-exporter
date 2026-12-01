@@ -1,8 +1,10 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_i64;
-use crate::sysfs::{read_i64, read_trimmed, scan_entries};
+use crate::sysfs::AttributeAvailability::{Optional, Required};
+use crate::sysfs::{observe_attribute, scan_entries};
 use prometheus::{GaugeVec, Registry};
+use rustix::io::Errno;
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
@@ -165,18 +167,46 @@ fn supply_current_amps(
     }
 }
 
-fn update_battery_policy(metrics: &PowerSupplyMetrics, supply_path: &Path, supply_name: &str) {
-    if let Some(cycles) = read_i64(&supply_path.join("cycle_count")) {
-        metrics
-            .cycle_count
-            .with_label_values(&[supply_name])
-            .set(prometheus_i64(cycles));
+// The power_supply core permits drivers to have no current data for a
+// property, including an unplugged battery. Malformed returned data and
+// transient I/O failures remain collection errors.
+const OPTIONAL_PROPERTY: crate::sysfs::AttributeAvailability<'static> =
+    Optional(&[Errno::NODATA, Errno::NODEV, Errno::INVAL, Errno::NOTSUP]);
+
+fn read_property(path: &Path, report: &mut CollectionReport) -> Option<i64> {
+    observe_attribute(
+        path,
+        OPTIONAL_PROPERTY,
+        |value| value.parse::<i64>().ok(),
+        report,
+    )
+}
+
+fn update_battery_policy(
+    metrics: &PowerSupplyMetrics,
+    supply_path: &Path,
+    supply_name: &str,
+    report: &mut CollectionReport,
+) {
+    if let Some(cycles) = read_property(&supply_path.join("cycle_count"), report) {
+        if cycles >= 0 {
+            metrics
+                .cycle_count
+                .with_label_values(&[supply_name])
+                .set(prometheus_i64(cycles));
+        } else if cycles != -1 {
+            report.record_error();
+        }
     }
-    if let Some(limit) = read_i64(&supply_path.join("charge_control_end_threshold")) {
-        metrics
-            .charge_limit_percent
-            .with_label_values(&[supply_name])
-            .set(prometheus_i64(limit));
+    if let Some(limit) = read_property(&supply_path.join("charge_control_end_threshold"), report) {
+        if (0..=100).contains(&limit) {
+            metrics
+                .charge_limit_percent
+                .with_label_values(&[supply_name])
+                .set(prometheus_i64(limit));
+        } else {
+            report.record_error();
+        }
     }
 }
 
@@ -186,29 +216,30 @@ fn update_electrical_measurements(
     supply_name: &str,
     supply_type: &str,
     status: Option<&str>,
+    report: &mut CollectionReport,
 ) {
     // Voltage (microvolts -> volts)
-    let voltage_now = read_i64(&supply_path.join("voltage_now"));
+    let voltage_now = read_property(&supply_path.join("voltage_now"), report);
     if let Some(voltage) = voltage_now {
         metrics
             .voltage_volts
             .with_label_values(&[supply_name, "now"])
             .set(prometheus_i64(voltage) / 1_000_000.0);
     }
-    if let Some(voltage) = read_i64(&supply_path.join("voltage_min_design")) {
+    if let Some(voltage) = read_property(&supply_path.join("voltage_min_design"), report) {
         metrics
             .voltage_volts
             .with_label_values(&[supply_name, "min_design"])
             .set(prometheus_i64(voltage) / 1_000_000.0);
     }
 
-    let power_now = read_i64(&supply_path.join("power_now"));
+    let power_now = read_property(&supply_path.join("power_now"), report);
     // Battery current is positive when charging and negative when discharging;
     // other supplies retain the kernel's raw sign and measurement semantics.
     if let Some(current) = supply_current_amps(
         supply_type,
         status,
-        read_i64(&supply_path.join("current_now")),
+        read_property(&supply_path.join("current_now"), report),
         power_now,
         voltage_now,
     ) {
@@ -235,10 +266,13 @@ fn update_power_supply(
     let mut report = CollectionReport::success();
 
     // Read supply type (Battery, Mains, UPS, USB)
-    let Some(supply_type) =
-        read_trimmed(&supply_path.join("type")).filter(|value| !value.is_empty())
-    else {
-        return CollectionReport::error();
+    let Some(supply_type) = observe_attribute(
+        &supply_path.join("type"),
+        Required,
+        |value| (!value.is_empty()).then(|| value.to_owned()),
+        &mut report,
+    ) else {
+        return report;
     };
 
     // Set info metric
@@ -248,15 +282,29 @@ fn update_power_supply(
         .set(1.0);
 
     // Online status (for AC/Mains)
-    if let Some(online) = read_i64(&supply_path.join("online")) {
+    if let Some(online) = observe_attribute(
+        &supply_path.join("online"),
+        OPTIONAL_PROPERTY,
+        |value| match value {
+            "0" => Some(false),
+            "1" => Some(true),
+            _ => None,
+        },
+        &mut report,
+    ) {
         metrics
             .online
             .with_label_values(&[supply_name, &supply_type])
-            .set(prometheus_i64(online));
+            .set(f64::from(online));
     }
 
     // Battery status (Charging, Discharging, Not charging, Full)
-    let status = read_trimmed(&supply_path.join("status"));
+    let status = observe_attribute(
+        &supply_path.join("status"),
+        OPTIONAL_PROPERTY,
+        |value| (!value.is_empty()).then(|| value.to_owned()),
+        &mut report,
+    );
     if let Some(status) = status.as_deref() {
         let known = ["Charging", "Discharging", "Not charging", "Full", "Unknown"];
         for state in known {
@@ -274,7 +322,7 @@ fn update_power_supply(
     }
 
     // Capacity (0-100%)
-    if let Some(capacity) = read_i64(&supply_path.join("capacity")) {
+    if let Some(capacity) = read_property(&supply_path.join("capacity"), &mut report) {
         if (0..=100).contains(&capacity) {
             metrics
                 .capacity_percent
@@ -291,6 +339,7 @@ fn update_power_supply(
         supply_name,
         &supply_type,
         status.as_deref(),
+        &mut report,
     );
 
     for (prefix, metric) in [
@@ -298,7 +347,9 @@ fn update_power_supply(
         ("charge", &metrics.charge_ah),
     ] {
         for kind in ["now", "full", "full_design"] {
-            if let Some(value) = read_i64(&supply_path.join(format!("{prefix}_{kind}"))) {
+            if let Some(value) =
+                read_property(&supply_path.join(format!("{prefix}_{kind}")), &mut report)
+            {
                 metric
                     .with_label_values(&[supply_name, kind])
                     .set(prometheus_i64(value) / 1_000_000.0);
@@ -306,10 +357,10 @@ fn update_power_supply(
         }
     }
 
-    update_battery_policy(metrics, supply_path, supply_name);
+    update_battery_policy(metrics, supply_path, supply_name, &mut report);
 
     // Temperature (tenths of degree Celsius -> Celsius)
-    if let Some(temp) = read_i64(&supply_path.join("temp")) {
+    if let Some(temp) = read_property(&supply_path.join("temp"), &mut report) {
         metrics
             .temperature_celsius
             .with_label_values(&[supply_name])
@@ -541,5 +592,40 @@ mod tests {
         let metrics = PowerSupplyMetrics::new(&registry);
         assert!(!update_power_supply(&metrics, dir.path(), "BAT0").is_success());
         assert!(registry.gather().is_empty());
+    }
+    #[test]
+    fn malformed_optional_properties_report_errors_without_losing_valid_values() {
+        let dir = TempDir::new().unwrap();
+        let supply = create_battery(dir.path(), "BAT0", 81, "Charging");
+        fs::write(supply.join("current_now"), "broken").unwrap();
+        fs::write(supply.join("voltage_now"), "10000000").unwrap();
+        fs::write(supply.join("power_now"), "15000000").unwrap();
+        fs::write(supply.join("online"), "2").unwrap();
+        fs::write(supply.join("charge_control_end_threshold"), "101").unwrap();
+        fs::write(supply.join("cycle_count"), "-1").unwrap();
+        fs::create_dir(supply.join("energy_now")).unwrap();
+        let registry = Registry::new();
+        let metrics = PowerSupplyMetrics::new(&registry);
+        let report = update_power_supply(&metrics, &supply, "BAT0");
+        assert_eq!(report.error_count(), 4);
+        assert_eq!(
+            metrics.capacity_percent.with_label_values(&["BAT0"]).get(),
+            81.0
+        );
+        assert_eq!(
+            metrics
+                .current_amps
+                .with_label_values(&["BAT0", "now"])
+                .get(),
+            1.5
+        );
+        let families = registry.gather();
+        assert!(families.iter().all(|family| !matches!(
+            family.get_name(),
+            "power_supply_online"
+                | "power_supply_charge_limit_percent"
+                | "power_supply_cycle_count"
+                | "power_supply_energy_wh"
+        )));
     }
 }
