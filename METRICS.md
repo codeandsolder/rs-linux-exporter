@@ -78,9 +78,11 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `nfs_rpcs_total` | CounterVec | Cumulative NFS client RPC operations |
 | `nfs_rpc_retransmissions_total` | CounterVec | Cumulative NFS client RPC retransmissions |
 | `nfs_rpc_authentication_refreshes_total` | CounterVec | Cumulative NFS client RPC authentication refreshes |
-| `nfs_requests_total` | CounterVec | Cumulative NFS client requests by protocol version and procedure |
+| `nfs_requests_total` | CounterVec | Cumulative NFSv2/v3 client requests by protocol version and procedure |
+| `nfs_client_v4_procedures_total` | CounterVec | Cumulative NFSv4 client procedures by Linux kernel slot |
+| `nfs_client_v4_procedure_info` | GaugeVec | Mapping of NFSv4 client kernel procedure slots to operation names |
 
-The datasource follows `/proc/net/rpc/nfs` dynamically: an absent file is healthy/no-data and does not require restarting the exporter if NFS becomes active later. Known procedure names follow node_exporter/procfs naming; additional future procedure slots are retained as `op_N` labels. Only procedures actually reported by the kernel are emitted; a transient read or parse failure retains the previous snapshot and reports collection failure.
+The datasource follows `/proc/net/rpc/nfs` dynamically: an absent file is healthy/no-data and does not require restarting the exporter if NFS becomes active later. NFSv2/v3 procedure names follow the RPC procedure tables. NFSv4 uses numeric Linux client slot identities, because Linux changed its internal enum order. Join `nfs_client_v4_procedures_total` with `nfs_client_v4_procedure_info` on the slot label (and instance when querying multiple hosts) for names. The running kernel's mountstats table is resolved in a background worker; without a matching table, names use the verified common prefix and `op_N` for ambiguous slots. Only procedures actually reported by the kernel are emitted; a transient read or parse failure retains the previous snapshot and reports collection failure.
 
 ## nfsd
 
@@ -99,9 +101,11 @@ The datasource follows `/proc/net/rpc/nfs` dynamically: an absent file is health
 | `nfsd_connections_total` | CounterVec | Cumulative NFSd TCP connections |
 | `nfsd_rpc_errors_total` | CounterVec | Cumulative NFSd RPC errors by type |
 | `nfsd_server_rpcs_total` | CounterVec | Cumulative NFSd RPC operations |
-| `nfsd_requests_total` | CounterVec | Cumulative NFSd requests by protocol version and procedure |
+| `nfsd_requests_total` | CounterVec | Cumulative NFSd RPC requests by protocol version and procedure |
+| `nfsd_v4_operations_total` | CounterVec | Cumulative NFSv4 server compound operations by protocol opcode |
+| `nfsd_write_delegation_getattr_total` | CounterVec | Cumulative NFSv4 server write-delegation GETATTR callbacks |
 
-The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no-data behavior when the kernel server is inactive. Variable-length NFSv4 operation tables retain counters beyond the known legacy catalog as `op_N` labels.
+The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no-data behavior when the kernel server is inactive. RPC procedure totals, compound operation totals and write-delegation GETATTR callbacks are distinct metric families; they must not be summed as one request count. Server operation names use the protocol opcode table; future opcode slots retain `op_N` labels.
 
 ## kernel_hung
 
@@ -868,11 +872,17 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 
 ### nfs_requests_total labels: `proto`, `method`
 
+### nfs_client_v4_procedure_info labels: `slot`, `method`
+
+### nfs_client_v4_procedures_total labels: `slot`
+
 ### nfsd_packets_total labels: `proto`
 
 ### nfsd_rpc_errors_total labels: `error`
 
 ### nfsd_requests_total labels: `proto`, `method`
+
+### nfsd_v4_operations_total labels: `operation`
 
 ### watchdog_bootstatus labels: `name`
 

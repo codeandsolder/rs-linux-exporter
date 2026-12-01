@@ -3,11 +3,14 @@ use crate::metric_support::{
     CounterKey, CounterSample, RegisterMetricResultExt, apply_counter_samples, prometheus_u64,
     validate_counter_samples,
 };
+use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, GaugeVec};
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 const NFS_PATH: &str = "/proc/net/rpc/nfs";
 const NFSD_PATH: &str = "/proc/net/rpc/nfsd";
@@ -40,108 +43,147 @@ const V3_METHODS: &[&str] = &[
     "PathConf",
     "Commit",
 ];
-const CLIENT_V4_METHODS: &[&str] = &[
-    "Null",
-    "Read",
-    "Write",
-    "Commit",
-    "Open",
-    "OpenConfirm",
-    "OpenNoattr",
-    "OpenDowngrade",
-    "Close",
-    "Setattr",
-    "FsInfo",
-    "Renew",
-    "SetClientID",
-    "SetClientIDConfirm",
-    "Lock",
-    "Lockt",
-    "Locku",
-    "Access",
-    "Getattr",
-    "Lookup",
-    "LookupRoot",
-    "Remove",
-    "Rename",
-    "Link",
-    "Symlink",
-    "Create",
-    "Pathconf",
-    "StatFs",
-    "ReadLink",
-    "ReadDir",
-    "ServerCaps",
-    "DelegReturn",
-    "GetACL",
-    "SetACL",
-    "FsLocations",
-    "ReleaseLockowner",
-    "Secinfo",
-    "FsidPresent",
-    "ExchangeID",
-    "CreateSession",
-    "DestroySession",
-    "Sequence",
-    "GetLeaseTime",
-    "ReclaimComplete",
-    "GetDeviceInfo",
-    "LayoutGet",
-    "LayoutCommit",
-    "LayoutReturn",
-    "SecinfoNoName",
-    "TestStateID",
-    "FreeStateID",
-    "GetDeviceList",
-    "BindConnToSession",
-    "DestroyClientID",
-    "Seek",
-    "Allocate",
-    "DeAllocate",
-    "LayoutStats",
-    "Clone",
+// The NFSv4 client table is a Linux-internal index, not an RPC opcode.
+// Linux 6.18 inserts ZERO_RANGE at slot 57; only the common prefix can be
+// named without evidence from the running kernel's mountstats table.
+// Reference: https://github.com/torvalds/linux/blob/v6.18/include/linux/nfs4.h
+const CLIENT_V4_COMMON_PREFIX: &[&str] = &[
+    "NULL",
+    "READ",
+    "WRITE",
+    "COMMIT",
+    "OPEN",
+    "OPEN_CONFIRM",
+    "OPEN_NOATTR",
+    "OPEN_DOWNGRADE",
+    "CLOSE",
+    "SETATTR",
+    "FSINFO",
+    "RENEW",
+    "SETCLIENTID",
+    "SETCLIENTID_CONFIRM",
+    "LOCK",
+    "LOCKT",
+    "LOCKU",
+    "ACCESS",
+    "GETATTR",
+    "LOOKUP",
+    "LOOKUP_ROOT",
+    "REMOVE",
+    "RENAME",
+    "LINK",
+    "SYMLINK",
+    "CREATE",
+    "PATHCONF",
+    "STATFS",
+    "READLINK",
+    "READDIR",
+    "SERVER_CAPS",
+    "DELEGRETURN",
+    "GETACL",
+    "SETACL",
+    "FS_LOCATIONS",
+    "RELEASE_LOCKOWNER",
+    "SECINFO",
+    "FSID_PRESENT",
+    "EXCHANGE_ID",
+    "CREATE_SESSION",
+    "DESTROY_SESSION",
+    "SEQUENCE",
+    "GET_LEASE_TIME",
+    "RECLAIM_COMPLETE",
+    "LAYOUTGET",
+    "GETDEVICEINFO",
+    "LAYOUTCOMMIT",
+    "LAYOUTRETURN",
+    "SECINFO_NO_NAME",
+    "TEST_STATEID",
+    "FREE_STATEID",
+    "GETDEVICELIST",
+    "BIND_CONN_TO_SESSION",
+    "DESTROY_CLIENTID",
+    "SEEK",
+    "ALLOCATE",
+    "DEALLOCATE",
 ];
+// NFSv4 server slots are the protocol's operation numbers.
 const SERVER_V4_METHODS: &[&str] = &[
-    "Op0Unused",
-    "Op1Unused",
-    "Op2Future",
-    "Access",
-    "Close",
-    "Commit",
-    "Create",
-    "DelegPurge",
-    "DelegReturn",
-    "GetAttr",
-    "GetFH",
-    "Link",
-    "Lock",
-    "Lockt",
-    "Locku",
-    "Lookup",
-    "LookupRoot",
-    "Nverify",
-    "Open",
-    "OpenAttr",
-    "OpenConfirm",
-    "OpenDgrd",
-    "PutFH",
-    "PutPubFH",
-    "PutRootFH",
-    "Read",
-    "ReadDir",
-    "ReadLink",
-    "Remove",
-    "Rename",
-    "Renew",
-    "RestoreFH",
-    "SaveFH",
-    "SecInfo",
-    "SetAttr",
-    "SetClientID",
-    "SetClientIDConfirm",
-    "Verify",
-    "Write",
-    "RelLockOwner",
+    "op_0",
+    "op_1",
+    "op_2",
+    "ACCESS",
+    "CLOSE",
+    "COMMIT",
+    "CREATE",
+    "DELEGPURGE",
+    "DELEGRETURN",
+    "GETATTR",
+    "GETFH",
+    "LINK",
+    "LOCK",
+    "LOCKT",
+    "LOCKU",
+    "LOOKUP",
+    "LOOKUPP",
+    "NVERIFY",
+    "OPEN",
+    "OPENATTR",
+    "OPEN_CONFIRM",
+    "OPEN_DOWNGRADE",
+    "PUTFH",
+    "PUTPUBFH",
+    "PUTROOTFH",
+    "READ",
+    "READDIR",
+    "READLINK",
+    "REMOVE",
+    "RENAME",
+    "RENEW",
+    "RESTOREFH",
+    "SAVEFH",
+    "SECINFO",
+    "SETATTR",
+    "SETCLIENTID",
+    "SETCLIENTID_CONFIRM",
+    "VERIFY",
+    "WRITE",
+    "RELEASE_LOCKOWNER",
+    "BACKCHANNEL_CTL",
+    "BIND_CONN_TO_SESSION",
+    "EXCHANGE_ID",
+    "CREATE_SESSION",
+    "DESTROY_SESSION",
+    "FREE_STATEID",
+    "GET_DIR_DELEGATION",
+    "GETDEVICEINFO",
+    "GETDEVICELIST",
+    "LAYOUTCOMMIT",
+    "LAYOUTGET",
+    "LAYOUTRETURN",
+    "SECINFO_NO_NAME",
+    "SEQUENCE",
+    "SET_SSV",
+    "TEST_STATEID",
+    "WANT_DELEGATION",
+    "DESTROY_CLIENTID",
+    "RECLAIM_COMPLETE",
+    "ALLOCATE",
+    "COPY",
+    "COPY_NOTIFY",
+    "DEALLOCATE",
+    "IO_ADVISE",
+    "LAYOUTERROR",
+    "LAYOUTSTATS",
+    "OFFLOAD_CANCEL",
+    "OFFLOAD_STATUS",
+    "READ_PLUS",
+    "SEEK",
+    "WRITE_SAME",
+    "CLONE",
+    "GETXATTR",
+    "SETXATTR",
+    "LISTXATTRS",
+    "REMOVEXATTR",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -152,6 +194,7 @@ enum ClientFamily {
     Retransmissions,
     AuthRefreshes,
     Requests,
+    V4Procedures,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -168,11 +211,14 @@ enum ServerFamily {
     RpcErrors,
     ServerRpcs,
     Requests,
+    V4Operations,
+    WriteDelegationGetattr,
 }
 
 #[derive(Debug, Default)]
 struct ClientSnapshot {
     counters: Vec<CounterSample<ClientFamily>>,
+    v4_slots: Option<usize>,
 }
 
 #[derive(Debug, Default)]
@@ -226,9 +272,29 @@ fn method_name(names: &[&str], index: usize) -> String {
 
 #[derive(Clone, Copy)]
 struct ProcedureSpec<'a> {
-    proto: &'a str,
+    proto: Option<&'a str>,
     names: &'a [&'a str],
     minimum: usize,
+}
+
+fn counted_samples<'a>(
+    values: &'a [u64],
+    line_number: usize,
+    key: &str,
+    minimum: usize,
+) -> Result<&'a [u64], String> {
+    let Some((&declared, samples)) = values.split_first() else {
+        return Err(format!("line {line_number}: {key} has no procedure count"));
+    };
+    let declared = usize::try_from(declared)
+        .map_err(|_| format!("line {line_number}: {key} procedure count is too large"))?;
+    if samples.len() != declared || declared < minimum {
+        return Err(format!(
+            "line {line_number}: {key} declares {declared} procedures but has {} values; minimum is {minimum}",
+            samples.len()
+        ));
+    }
+    Ok(samples)
 }
 
 fn push_counted_procedures<F: Copy>(
@@ -244,20 +310,14 @@ fn push_counted_procedures<F: Copy>(
         names,
         minimum,
     } = spec;
-    let Some((&declared, samples)) = values.split_first() else {
-        return Err(format!("line {line_number}: {key} has no procedure count"));
-    };
-    let declared = usize::try_from(declared)
-        .map_err(|_| format!("line {line_number}: {key} procedure count is too large"))?;
-    if samples.len() != declared || declared < minimum {
-        return Err(format!(
-            "line {line_number}: {key} declares {declared} procedures but has {} values; minimum is {minimum}",
-            samples.len()
-        ));
-    }
+    let samples = counted_samples(values, line_number, key, minimum)?;
     for (index, &value) in samples.iter().enumerate() {
         let method = method_name(names, index);
-        push_counter(counters, family, &[proto, method.as_str()], value);
+        if let Some(proto) = proto {
+            push_counter(counters, family, &[proto, &method], value);
+        } else {
+            push_counter(counters, family, &[&method], value);
+        }
     }
     Ok(())
 }
@@ -317,21 +377,31 @@ fn parse_client_procedure_line(
     key: &str,
     values: &[u64],
 ) -> Result<(), String> {
+    if key == "proc4" {
+        let samples = counted_samples(values, line_number, key, 0)?;
+        if snapshot.v4_slots.replace(samples.len()).is_some() {
+            return Err(format!("line {line_number}: duplicate NFSv4 client table"));
+        }
+        for (index, &value) in samples.iter().enumerate() {
+            push_counter(
+                &mut snapshot.counters,
+                ClientFamily::V4Procedures,
+                &[&index.to_string()],
+                value,
+            );
+        }
+        return Ok(());
+    }
     let spec = match key {
         "proc2" => ProcedureSpec {
-            proto: "2",
+            proto: Some("2"),
             names: V2_METHODS,
             minimum: V2_METHODS.len(),
         },
         "proc3" => ProcedureSpec {
-            proto: "3",
+            proto: Some("3"),
             names: V3_METHODS,
             minimum: V3_METHODS.len(),
-        },
-        "proc4" => ProcedureSpec {
-            proto: "4",
-            names: CLIENT_V4_METHODS,
-            minimum: 0,
         },
         _ => unreachable!("client procedure keys are exhaustively matched"),
     };
@@ -511,38 +581,42 @@ fn parse_server_procedure_line(
         require_len(line_number, key, values, 1)?;
         push_counter(
             &mut snapshot.counters,
-            ServerFamily::Requests,
-            &["4", "WdelegGetattr"],
+            ServerFamily::WriteDelegationGetattr,
+            &[],
             values[0],
         );
         return Ok(());
     }
     let spec = match key {
         "proc2" => ProcedureSpec {
-            proto: "2",
+            proto: Some("2"),
             names: V2_METHODS,
             minimum: V2_METHODS.len(),
         },
         "proc3" => ProcedureSpec {
-            proto: "3",
+            proto: Some("3"),
             names: V3_METHODS,
             minimum: V3_METHODS.len(),
         },
         "proc4" => ProcedureSpec {
-            proto: "4",
+            proto: Some("4"),
             names: &["Null", "Compound"],
             minimum: 2,
         },
         "proc4ops" => ProcedureSpec {
-            proto: "4",
+            proto: None,
             names: SERVER_V4_METHODS,
-            minimum: 39,
+            minimum: 0,
         },
         _ => unreachable!("server procedure keys are exhaustively matched"),
     };
     push_counted_procedures(
         &mut snapshot.counters,
-        ServerFamily::Requests,
+        if key == "proc4ops" {
+            ServerFamily::V4Operations
+        } else {
+            ServerFamily::Requests
+        },
         values,
         line_number,
         key,
@@ -600,6 +674,104 @@ fn parse_server(contents: &str) -> Result<ServerSnapshot, String> {
     Ok(snapshot)
 }
 
+// The kernel emits one mountstats row per cl_procinfo slot in index order.
+// Mount paths may contain non-UTF-8 bytes; only parse the RPC metadata and
+// operation rows, not unrelated mount descriptions.
+fn v4_names_from_mountstats(contents: &[u8]) -> Result<Option<Vec<String>>, String> {
+    let mut result = None;
+    let mut names = Vec::new();
+    let mut v4 = false;
+    let mut in_ops = false;
+    for line in contents
+        .split(|&byte| byte == b'\n')
+        .map(<[u8]>::trim_ascii)
+    {
+        if line.is_empty() || line.starts_with(b"device ") {
+            if in_ops {
+                merge_v4_names(&mut result, std::mem::take(&mut names))?;
+            }
+            v4 = false;
+            in_ops = false;
+        } else if line.starts_with(b"RPC iostats version:") {
+            let header = std::str::from_utf8(line).map_err(|error| error.to_string())?;
+            v4 = header
+                .split_once("p/v:")
+                .is_some_and(|(_, fields)| fields.split_whitespace().next() == Some("100003/4"));
+        } else if v4 && line == b"per-op statistics" {
+            in_ops = true;
+        } else if in_ops {
+            let line = std::str::from_utf8(line).map_err(|error| error.to_string())?;
+            let (name, values) = line
+                .split_once(':')
+                .ok_or_else(|| format!("invalid NFSv4 mountstats operation row {line:?}"))?;
+            let name = name.trim();
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+                || values.split_whitespace().next().is_none()
+            {
+                return Err(format!("invalid NFSv4 mountstats operation row {line:?}"));
+            }
+            if name.bytes().all(|byte| byte.is_ascii_digit()) {
+                let index = name.parse::<usize>().map_err(|error| error.to_string())?;
+                if index != names.len() {
+                    return Err(format!("invalid numeric NFSv4 mountstats slot {name:?}"));
+                }
+                names.push(format!("op_{index}"));
+            } else {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    if in_ops {
+        merge_v4_names(&mut result, names)?;
+    }
+    Ok(result)
+}
+
+fn merge_v4_names(result: &mut Option<Vec<String>>, names: Vec<String>) -> Result<(), String> {
+    if names.is_empty() {
+        return Err("empty NFSv4 mountstats operation table".to_owned());
+    }
+    if let Some(previous) = result.as_ref() {
+        if *previous != names {
+            return Err("conflicting NFSv4 mountstats operation tables".to_owned());
+        }
+    } else {
+        *result = Some(names);
+    }
+    Ok(())
+}
+
+type V4Names = Option<Vec<String>>;
+static V4_NAMES_REFRESH: Mutex<RefreshState<V4Names>> = Mutex::new(RefreshState::new());
+
+fn collect_v4_names() -> Result<V4Names, String> {
+    let contents =
+        fs::read("/proc/self/mountstats").map_err(|error| format!("read mountstats: {error}"))?;
+    v4_names_from_mountstats(&contents)
+}
+
+fn publish_slot_names(metric: &GaugeVec, count: usize, resolved: Option<&[String]>) {
+    metric.reset();
+    for index in 0..count {
+        let slot = index.to_string();
+        let fallback;
+        let name = if let Some(name) = resolved
+            .and_then(|names| names.get(index))
+            .map(String::as_str)
+            .or_else(|| CLIENT_V4_COMMON_PREFIX.get(index).copied())
+        {
+            name
+        } else {
+            fallback = format!("op_{index}");
+            &fallback
+        };
+        metric.with_label_values(&[&slot, name]).set(1.0);
+    }
+}
+
 struct ClientMetrics {
     packets_total: CounterVec,
     connections_total: CounterVec,
@@ -607,6 +779,9 @@ struct ClientMetrics {
     rpc_retransmissions_total: CounterVec,
     rpc_authentication_refreshes_total: CounterVec,
     requests_total: CounterVec,
+    v4_procedures_total: CounterVec,
+    v4_procedure_info: GaugeVec,
+    v4_names: Mutex<Option<Vec<String>>>,
     previous: Mutex<HashMap<CounterKey<ClientFamily>, u64>>,
 }
 
@@ -645,10 +820,23 @@ impl ClientMetrics {
             .or_exit("nfs_rpc_authentication_refreshes_total"),
             requests_total: prometheus::register_counter_vec!(
                 "nfs_requests_total",
-                "Number of NFS procedures invoked.",
+                "Number of NFSv2/v3 client procedures invoked.",
                 &["proto", "method"]
             )
             .or_exit("nfs_requests_total"),
+            v4_procedures_total: prometheus::register_counter_vec!(
+                "nfs_client_v4_procedures_total",
+                "Cumulative NFSv4 client procedures by Linux kernel slot.",
+                &["slot"]
+            )
+            .or_exit("nfs_client_v4_procedures_total"),
+            v4_procedure_info: prometheus::register_gauge_vec!(
+                "nfs_client_v4_procedure_info",
+                "Mapping of NFSv4 client kernel procedure slots to operation names.",
+                &["slot", "method"]
+            )
+            .or_exit("nfs_client_v4_procedure_info"),
+            v4_names: Mutex::new(None),
             previous: Mutex::new(HashMap::new()),
         }
     }
@@ -661,20 +849,61 @@ impl ClientMetrics {
             ClientFamily::Retransmissions => &self.rpc_retransmissions_total,
             ClientFamily::AuthRefreshes => &self.rpc_authentication_refreshes_total,
             ClientFamily::Requests => &self.requests_total,
+            ClientFamily::V4Procedures => &self.v4_procedures_total,
         }
     }
 
+    fn publish_v4_names(&self, count: Option<usize>) -> CollectionReport {
+        let Some(count) = count else {
+            self.v4_procedure_info.reset();
+            return CollectionReport::success();
+        };
+        // Mountstats can call filesystem-specific code; never read it on the
+        // serialized scrape path. A name discovery failure does not invalidate
+        // the numeric procedure counters.
+        let mut report = poll_background(
+            &V4_NAMES_REFRESH,
+            Duration::from_secs(60),
+            "nfs_v4_names",
+            || collect_v4_names,
+            |names, _| {
+                let Some(names) = names else {
+                    return CollectionReport::success();
+                };
+                if names.len() != count {
+                    return CollectionReport::error();
+                }
+                let Ok(mut cached) = self.v4_names.lock() else {
+                    return CollectionReport::error();
+                };
+                *cached = Some(names);
+                CollectionReport::success()
+            },
+        );
+        let Ok(names) = self.v4_names.lock() else {
+            report.record_error();
+            publish_slot_names(&self.v4_procedure_info, count, None);
+            return report;
+        };
+        let names = names.as_deref().filter(|names| names.len() == count);
+        publish_slot_names(&self.v4_procedure_info, count, names);
+        report
+    }
+
     fn apply(&self, snapshot: ClientSnapshot) -> CollectionReport {
-        apply_counter_samples(
+        let mut report = self.publish_v4_names(snapshot.v4_slots);
+        report.merge(apply_counter_samples(
             &self.previous,
             snapshot.counters,
             |family| self.counter_vec(family),
             |_| false,
             "nfs",
-        )
+        ));
+        report
     }
 
     fn clear(&self) -> CollectionReport {
+        self.v4_procedure_info.reset();
         apply_counter_samples(
             &self.previous,
             Vec::new(),
@@ -698,6 +927,8 @@ struct ServerMetrics {
     rpc_errors_total: CounterVec,
     server_rpcs_total: CounterVec,
     requests_total: CounterVec,
+    v4_operations_total: CounterVec,
+    write_delegation_getattr_total: CounterVec,
     server_threads: GaugeVec,
     read_ahead_cache_size_blocks: GaugeVec,
     previous: Mutex<HashMap<CounterKey<ServerFamily>, u64>>,
@@ -763,9 +994,21 @@ impl ServerMetrics {
             ),
             requests_total: counter_vec(
                 "nfsd_requests_total",
-                "Total number of NFSd requests by protocol and method.",
+                "Total number of NFSd RPC requests by protocol and method.",
                 &["proto", "method"],
             ),
+            v4_operations_total: prometheus::register_counter_vec!(
+                "nfsd_v4_operations_total",
+                "Cumulative NFSv4 server compound operations by protocol opcode.",
+                &["operation"]
+            )
+            .or_exit("nfsd_v4_operations_total"),
+            write_delegation_getattr_total: prometheus::register_counter_vec!(
+                "nfsd_write_delegation_getattr_total",
+                "Cumulative NFSv4 server write-delegation GETATTR callbacks.",
+                &[]
+            )
+            .or_exit("nfsd_write_delegation_getattr_total"),
             server_threads: prometheus::register_gauge_vec!(
                 "nfsd_server_threads",
                 "Number of NFSd kernel threads currently running.",
@@ -796,6 +1039,8 @@ impl ServerMetrics {
             ServerFamily::RpcErrors => &self.rpc_errors_total,
             ServerFamily::ServerRpcs => &self.server_rpcs_total,
             ServerFamily::Requests => &self.requests_total,
+            ServerFamily::V4Operations => &self.v4_operations_total,
+            ServerFamily::WriteDelegationGetattr => &self.write_delegation_getattr_total,
         }
     }
 
@@ -958,11 +1203,11 @@ mod tests {
             Some(4_084_749)
         );
         assert_eq!(
-            find_client(&snapshot, ClientFamily::Requests, &["4", "SetClientID"]),
+            find_client(&snapshot, ClientFamily::V4Procedures, &["12"]),
             Some(1)
         );
         assert_eq!(
-            find_client(&snapshot, ClientFamily::Requests, &["4", "Clone"]),
+            find_client(&snapshot, ClientFamily::V4Procedures, &["58"]),
             Some(0)
         );
     }
@@ -971,17 +1216,17 @@ mod tests {
     fn client_v4_short_lists_do_not_fabricate_unreported_operations() {
         let short = parse_client("proc4 2 7 8\n").unwrap();
         assert_eq!(
-            find_client(&short, ClientFamily::Requests, &["4", "Null"]),
+            find_client(&short, ClientFamily::V4Procedures, &["0"]),
             Some(7)
         );
         assert_eq!(
-            find_client(&short, ClientFamily::Requests, &["4", "Write"]),
+            find_client(&short, ClientFamily::V4Procedures, &["2"]),
             None
         );
         let future = parse_client(&format!(
             "proc4 {} {}\n",
-            CLIENT_V4_METHODS.len() + 1,
-            std::iter::repeat_n("1", CLIENT_V4_METHODS.len() + 1)
+            CLIENT_V4_COMMON_PREFIX.len() + 1,
+            std::iter::repeat_n("1", CLIENT_V4_COMMON_PREFIX.len() + 1)
                 .collect::<Vec<_>>()
                 .join(" ")
         ))
@@ -989,10 +1234,73 @@ mod tests {
         assert_eq!(
             find_client(
                 &future,
-                ClientFamily::Requests,
-                &["4", format!("op_{}", CLIENT_V4_METHODS.len()).as_str()]
+                ClientFamily::V4Procedures,
+                &[CLIENT_V4_COMMON_PREFIX.len().to_string().as_str()]
             ),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn mountstats_names_are_ordered_and_ignore_other_protocols_and_mount_paths() {
+        let table = b"device x mounted on /x with fstype nfs3\n RPC iostats version: 1.1 p/v: 100003/3 (nfs)\n per-op statistics\n NULL: 0 0\n\ndevice \xff mounted on /x with fstype nfs4\n RPC iostats version: 1.1 p/v: 100003/4 (nfs)\n per-op statistics\n NULL: 0 0\n READ: 1 1\n ZERO_RANGE: 0 0\n LAYOUTSTATS: 1 1\n";
+        let names = v4_names_from_mountstats(table).unwrap().unwrap();
+        assert_eq!(names, ["NULL", "READ", "ZERO_RANGE", "LAYOUTSTATS"]);
+        assert_eq!(
+            v4_names_from_mountstats(b"device local mounted on / with fstype zfs").unwrap(),
+            None
+        );
+        let mut conflicting = table.to_vec();
+        conflicting.extend_from_slice(b"\ndevice y mounted on /y with fstype nfs4\n RPC iostats version: 1.1 p/v: 100003/4 (nfs)\n per-op statistics\n NULL: 0\n READ: 0\n LAYOUTSTATS: 0\n ZERO_RANGE: 0\n");
+        assert!(v4_names_from_mountstats(&conflicting).is_err());
+    }
+
+    #[test]
+    fn ambiguous_tail_names_do_not_change_numeric_counter_identity() {
+        let metric = GaugeVec::new(
+            prometheus::Opts::new("test_nfs_slot_info", "test"),
+            &["slot", "method"],
+        )
+        .unwrap();
+        let count = CLIENT_V4_COMMON_PREFIX.len() + 2;
+        assert_eq!(CLIENT_V4_COMMON_PREFIX[44], "LAYOUTGET");
+        assert_eq!(CLIENT_V4_COMMON_PREFIX[45], "GETDEVICEINFO");
+        publish_slot_names(&metric, count, None);
+        assert_eq!(metric.with_label_values(&["57", "op_57"]).get(), 1.0);
+        let mut resolved = CLIENT_V4_COMMON_PREFIX
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        resolved.extend(["ZERO_RANGE".to_owned(), "LAYOUTSTATS".to_owned()]);
+        publish_slot_names(&metric, count, Some(&resolved));
+        assert_eq!(metric.with_label_values(&["57", "ZERO_RANGE"]).get(), 1.0);
+        let families = prometheus::core::Collector::collect(&metric);
+        assert_eq!(families[0].get_metric().len(), count);
+    }
+
+    #[test]
+    fn server_rpc_requests_and_compound_operations_are_distinct() {
+        let snapshot =
+            parse_server("proc4 2 2 7\nproc4ops 5 0 0 0 9 10\nwdeleg_getattr 4\n").unwrap();
+        assert_eq!(
+            find_server(&snapshot, ServerFamily::Requests, &["4", "Compound"]),
+            Some(7)
+        );
+        assert_eq!(
+            find_server(&snapshot, ServerFamily::V4Operations, &["ACCESS"]),
+            Some(9)
+        );
+        assert_eq!(
+            find_server(&snapshot, ServerFamily::V4Operations, &["CLOSE"]),
+            Some(10)
+        );
+        assert_eq!(
+            find_server(&snapshot, ServerFamily::WriteDelegationGetattr, &[]),
+            Some(4)
+        );
+        assert_eq!(
+            find_server(&snapshot, ServerFamily::Requests, &["4", "ACCESS"]),
+            None
         );
     }
 
@@ -1010,19 +1318,19 @@ mod tests {
             Some(18_628)
         );
         assert_eq!(
-            find_server(&snapshot, ServerFamily::Requests, &["4", "GetAttr"]),
+            find_server(&snapshot, ServerFamily::V4Operations, &["GETATTR"]),
             Some(8_179)
         );
         assert_eq!(
-            find_server(&snapshot, ServerFamily::Requests, &["4", "WdelegGetattr"]),
+            find_server(&snapshot, ServerFamily::WriteDelegationGetattr, &[]),
             Some(16)
         );
         assert_eq!(
-            find_server(&snapshot, ServerFamily::Requests, &["4", "op_40"]),
+            find_server(&snapshot, ServerFamily::V4Operations, &["BACKCHANNEL_CTL"]),
             Some(0)
         );
         assert_eq!(
-            find_server(&snapshot, ServerFamily::Requests, &["4", "op_71"]),
+            find_server(&snapshot, ServerFamily::V4Operations, &["CLONE"]),
             Some(0)
         );
     }

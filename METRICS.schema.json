@@ -331,9 +331,28 @@
       "name": "nfs_requests_total",
       "group": "nfs",
       "type": "CounterVec",
-      "description": "Cumulative NFS client requests by protocol version and procedure",
+      "description": "Cumulative NFSv2/v3 client requests by protocol version and procedure",
       "labels": [
         "proto",
+        "method"
+      ]
+    },
+    {
+      "name": "nfs_client_v4_procedures_total",
+      "group": "nfs",
+      "type": "CounterVec",
+      "description": "Cumulative NFSv4 client procedures by Linux kernel slot",
+      "labels": [
+        "slot"
+      ]
+    },
+    {
+      "name": "nfs_client_v4_procedure_info",
+      "group": "nfs",
+      "type": "GaugeVec",
+      "description": "Mapping of NFSv4 client kernel procedure slots to operation names",
+      "labels": [
+        "slot",
         "method"
       ]
     },
@@ -436,11 +455,27 @@
       "name": "nfsd_requests_total",
       "group": "nfsd",
       "type": "CounterVec",
-      "description": "Cumulative NFSd requests by protocol version and procedure",
+      "description": "Cumulative NFSd RPC requests by protocol version and procedure",
       "labels": [
         "proto",
         "method"
       ]
+    },
+    {
+      "name": "nfsd_v4_operations_total",
+      "group": "nfsd",
+      "type": "CounterVec",
+      "description": "Cumulative NFSv4 server compound operations by protocol opcode",
+      "labels": [
+        "operation"
+      ]
+    },
+    {
+      "name": "nfsd_write_delegation_getattr_total",
+      "group": "nfsd",
+      "type": "CounterVec",
+      "description": "Cumulative NFSv4 server write-delegation GETATTR callbacks",
+      "labels": []
     },
     {
       "name": "kernel_hung_tasks_total",
@@ -4051,7 +4086,9 @@
         "nfs_rpcs_total",
         "nfs_rpc_retransmissions_total",
         "nfs_rpc_authentication_refreshes_total",
-        "nfs_requests_total"
+        "nfs_requests_total",
+        "nfs_client_v4_procedures_total",
+        "nfs_client_v4_procedure_info"
       ]
     },
     {
@@ -4070,7 +4107,9 @@
         "nfsd_connections_total",
         "nfsd_rpc_errors_total",
         "nfsd_server_rpcs_total",
-        "nfsd_requests_total"
+        "nfsd_requests_total",
+        "nfsd_v4_operations_total",
+        "nfsd_write_delegation_getattr_total"
       ]
     },
     {
