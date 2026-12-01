@@ -169,11 +169,14 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 
 | Metric | Type | Description |
 |---|---|---|
-| `journal_events_total` | CounterVec | Incremental journal events collected at warning priority or higher. |
-| `journal_critical_events_total` | CounterVec | Classified critical operating-system events observed in the journal. |
-| `journal_last_critical_event_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently observed classified critical event. |
-| `journal_remote_syslog_events_total` | CounterVec | Remote syslog events ingested by udp514-journal. |
-| `journal_remote_syslog_last_event_timestamp_seconds` | GaugeVec | Unix timestamp of the most recent remote syslog event by sender. |
+| `journal_events_total` | IntCounterVec | Incremental journal events collected at warning priority or higher. |
+| `journal_critical_events_total` | IntCounterVec | Classified critical operating-system events observed in the journal. |
+| `journal_last_critical_event_timestamp_seconds` | GaugeVec | Maximum Unix event timestamp observed for each classified critical event kind. |
+| `journal_remote_syslog_events_total` | IntCounterVec | Remote syslog events ingested by udp514-journal for admitted senders. |
+| `journal_remote_syslog_last_event_timestamp_seconds` | GaugeVec | Maximum Unix event timestamp observed for each admitted remote syslog sender. |
+| `journal_remote_syslog_untracked_events_total` | IntCounterVec | Remote syslog events without an admitted sender identity, by reason and priority. |
+
+Remote sender identities are admitted for the process lifetime, up to 1024 distinct nonempty identifiers of at most 256 UTF-8 bytes. Missing, oversized, and excess identities are counted in the separate untracked family, never merged into a real sender label. Priorities are 0–7 or unknown; transport uses the known journal transport types or unknown. Event timestamp gauges retain the maximum observed timestamp, even when delivery or journal realtime ordering differs.
 
 ## ntp
 
@@ -712,6 +715,8 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 ### journal_remote_syslog_events_total labels: `sender`, `priority`
 
 ### journal_remote_syslog_last_event_timestamp_seconds labels: `sender`
+
+### journal_remote_syslog_untracked_events_total labels: `reason`, `priority`
 
 ### ntp_tracking_info labels: `reference`, `leap_status`
 
