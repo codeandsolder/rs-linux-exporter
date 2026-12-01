@@ -232,12 +232,16 @@ fn priority_label(value: &Value) -> &str {
 fn transport_label(value: &Value) -> &str {
     // Trusted journald transport types. Future or malformed values share a
     // fixed bucket instead of creating unbounded counter label cardinality.
-    match value.get("_TRANSPORT").and_then(Value::as_str) {
-        Some(transport @ ("audit" | "driver" | "syslog" | "journal" | "stdout" | "kernel")) => {
-            transport
-        }
-        _ => "unknown",
-    }
+    value
+        .get("_TRANSPORT")
+        .and_then(Value::as_str)
+        .filter(|transport| {
+            matches!(
+                *transport,
+                "audit" | "driver" | "syslog" | "journal" | "stdout" | "kernel"
+            )
+        })
+        .unwrap_or("unknown")
 }
 
 fn observe_timestamp(metric: &GaugeVec, labels: &[&str], value: &Value) {
