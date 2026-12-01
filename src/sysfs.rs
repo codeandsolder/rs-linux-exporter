@@ -61,6 +61,20 @@ pub enum AttributeAvailability<'a> {
     Optional(&'a [rustix::io::Errno]),
 }
 
+impl AttributeAvailability<'_> {
+    fn is_absent(self, error: &io::Error) -> bool {
+        match self {
+            Self::Required => false,
+            Self::Optional(errnos) => {
+                error.kind() == io::ErrorKind::NotFound
+                    || errnos
+                        .iter()
+                        .any(|errno| error.raw_os_error() == Some(errno.raw_os_error()))
+            }
+        }
+    }
+}
+
 pub fn observe_attribute<T>(
     path: &Path,
     availability: AttributeAvailability<'_>,
@@ -71,12 +85,7 @@ pub fn observe_attribute<T>(
         Ok(value) => parse(value.trim())
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed sysfs attribute")),
         Err(error) => {
-            if let AttributeAvailability::Optional(errnos) = availability
-                && (error.kind() == io::ErrorKind::NotFound
-                    || errnos
-                        .iter()
-                        .any(|errno| error.raw_os_error() == Some(errno.raw_os_error())))
-            {
+            if availability.is_absent(&error) {
                 return None;
             }
             Err(error)
@@ -112,6 +121,33 @@ pub fn scan_entries(
         }
     }
     report
+}
+
+/// Enumerate a sysfs class, preserving discovery failures and the exact
+/// identity of each valid UTF-8 entry. Unsupported classes may be absent.
+pub fn scan_named_directory(
+    root: &Path,
+    availability: AttributeAvailability<'_>,
+    mut visit: impl FnMut(&str, &Path, &mut CollectionReport),
+) -> CollectionReport {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if availability.is_absent(&error) => return CollectionReport::success(),
+        Err(error) => {
+            if debug_enabled() {
+                eprintln!("directory {}: {error}", root.display());
+            }
+            return CollectionReport::error();
+        }
+    };
+    scan_entries(entries, |entry, report| {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            report.record_error();
+            return;
+        };
+        visit(name, &entry.path(), report);
+    })
 }
 
 /// Recognize sysfs names such as `cpu0` and `thermal_zone7` without accepting
@@ -179,6 +215,33 @@ mod tests {
             Some(7)
         );
         assert_eq!(report.error_count(), 2);
+    }
+
+    #[test]
+    fn named_directory_distinguishes_absence_and_failed_discovery() {
+        use std::os::unix::ffi::OsStringExt;
+        let dir = TempDir::new().unwrap();
+        let absent = dir.path().join("absent");
+        let visit = |_: &str, _: &Path, _: &mut CollectionReport| panic!("unexpected entry");
+        assert!(
+            scan_named_directory(&absent, AttributeAvailability::Optional(&[]), visit).is_success()
+        );
+        assert!(
+            !scan_named_directory(&absent, AttributeAvailability::Required, visit).is_success()
+        );
+        fs::write(&absent, "not a directory").unwrap();
+        assert!(
+            !scan_named_directory(&absent, AttributeAvailability::Optional(&[]), visit)
+                .is_success()
+        );
+        fs::create_dir(dir.path().join(std::ffi::OsString::from_vec(vec![0xff]))).unwrap();
+        let mut names = Vec::new();
+        let report =
+            scan_named_directory(dir.path(), AttributeAvailability::Required, |name, _, _| {
+                names.push(name.to_owned())
+            });
+        assert_eq!(names, ["absent"]);
+        assert_eq!(report.error_count(), 1);
     }
 
     #[test]
