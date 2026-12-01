@@ -1,58 +1,105 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_i64};
+use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
 use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
 use crate::subprocess::{CommandPrefix, run_bounded_prefix};
-use prometheus::{CounterVec, GaugeVec};
+use prometheus::{GaugeVec, IntCounterVec, Registry};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
+const MAX_REMOTE_SENDERS: usize = 1_024;
+const MAX_SENDER_BYTES: usize = 256;
+
 struct JournalMetrics {
-    events_total: CounterVec,
-    critical_total: CounterVec,
+    events_total: IntCounterVec,
+    critical_total: IntCounterVec,
     last_critical_timestamp: GaugeVec,
-    remote_events_total: CounterVec,
+    remote_events_total: IntCounterVec,
     remote_last_event_timestamp: GaugeVec,
+    remote_untracked_events_total: IntCounterVec,
+    senders: Mutex<SenderAdmission>,
 }
 
 impl JournalMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry, sender_limit: usize) -> Self {
         Self {
-            events_total: prometheus::register_counter_vec!(
+            events_total: prometheus::register_int_counter_vec_with_registry!(
                 "journal_events_total",
                 "Incremental journal events collected at warning priority or higher.",
-                &["priority", "transport"]
+                &["priority", "transport"],
+                registry
             )
             .or_exit("journal_events_total"),
-            critical_total: prometheus::register_counter_vec!(
+            critical_total: prometheus::register_int_counter_vec_with_registry!(
                 "journal_critical_events_total",
                 "Classified critical operating-system events observed in the journal.",
-                &["kind"]
+                &["kind"],
+                registry
             )
             .or_exit("journal_critical_events_total"),
-            last_critical_timestamp: prometheus::register_gauge_vec!(
+            last_critical_timestamp: prometheus::register_gauge_vec_with_registry!(
                 "journal_last_critical_event_timestamp_seconds",
-                "Unix timestamp of the most recently observed classified critical event.",
-                &["kind"]
+                "Maximum Unix event timestamp observed for each classified critical event kind.",
+                &["kind"],
+                registry
             )
             .or_exit("journal_last_critical_event_timestamp_seconds"),
-            remote_events_total: prometheus::register_counter_vec!(
+            remote_events_total: prometheus::register_int_counter_vec_with_registry!(
                 "journal_remote_syslog_events_total",
-                "Remote syslog events ingested by udp514-journal.",
-                &["sender", "priority"]
+                "Remote syslog events ingested by udp514-journal for admitted senders.",
+                &["sender", "priority"],
+                registry
             )
             .or_exit("journal_remote_syslog_events_total"),
-            remote_last_event_timestamp: prometheus::register_gauge_vec!(
+            remote_last_event_timestamp: prometheus::register_gauge_vec_with_registry!(
                 "journal_remote_syslog_last_event_timestamp_seconds",
-                "Unix timestamp of the most recent remote syslog event by sender.",
-                &["sender"]
+                "Maximum Unix event timestamp observed for each admitted remote syslog sender.",
+                &["sender"],
+                registry
             )
             .or_exit("journal_remote_syslog_last_event_timestamp_seconds"),
+            remote_untracked_events_total: prometheus::register_int_counter_vec_with_registry!(
+                "journal_remote_syslog_untracked_events_total",
+                "Remote syslog events without an admitted sender identity, by reason and priority.",
+                &["reason", "priority"],
+                registry
+            )
+            .or_exit("journal_remote_syslog_untracked_events_total"),
+            senders: Mutex::new(SenderAdmission {
+                admitted: HashSet::new(),
+                limit: sender_limit,
+            }),
         }
+    }
+}
+
+// Keep a stable set for the process lifetime: eviction followed by
+// re-admission would fabricate a new counter epoch for the same sender.
+struct SenderAdmission {
+    admitted: HashSet<String>,
+    limit: usize,
+}
+
+impl SenderAdmission {
+    fn admit<'a>(&mut self, sender: Option<&'a str>) -> Result<&'a str, &'static str> {
+        let sender = sender
+            .filter(|sender| !sender.is_empty())
+            .ok_or("missing_sender")?;
+        if sender.len() > MAX_SENDER_BYTES {
+            return Err("sender_too_long");
+        }
+        if self.admitted.contains(sender) {
+            return Ok(sender);
+        }
+        if self.admitted.len() >= self.limit {
+            return Err("sender_limit");
+        }
+        let _inserted = self.admitted.insert(sender.to_owned());
+        Ok(sender)
     }
 }
 
@@ -101,7 +148,7 @@ static REFRESH: Mutex<RefreshState<JournalBatch>> = Mutex::new(RefreshState::new
 const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 
 fn metrics() -> &'static JournalMetrics {
-    METRICS.get_or_init(JournalMetrics::new)
+    METRICS.get_or_init(|| JournalMetrics::new(prometheus::default_registry(), MAX_REMOTE_SENDERS))
 }
 
 fn extract_cursor(output: &str) -> Option<String> {
@@ -155,11 +202,10 @@ fn classify(message: &str) -> Option<&'static str> {
         needles
             .iter()
             .any(|needle| {
-                if needle.contains(".*") {
-                    let mut parts = needle.split(".*");
-                    let first = parts.next().unwrap_or_default();
-                    let second = parts.next().unwrap_or_default();
-                    message.contains(first) && message.contains(second)
+                if let Some((first, second)) = needle.split_once(".*") {
+                    message
+                        .split_once(first)
+                        .is_some_and(|(_, tail)| tail.contains(second))
                 } else {
                     message.contains(needle)
                 }
@@ -172,57 +218,66 @@ fn event_timestamp_seconds(value: &Value) -> Option<f64> {
     value
         .get("__REALTIME_TIMESTAMP")
         .and_then(Value::as_str)
-        .and_then(|raw| raw.parse::<i64>().ok())
-        .map(|micros| prometheus_i64(micros) / 1_000_000.0)
+        .and_then(|raw| raw.parse::<u64>().ok())
+        .map(|micros| prometheus_u64(micros) / 1_000_000.0)
 }
 
-fn apply_remote_event(value: &Value) {
-    let sender = value
-        .get("SYSLOG_IDENTIFIER")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let priority = value
-        .get("PRIORITY")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    metrics()
-        .remote_events_total
-        .with_label_values(&[sender, priority])
-        .inc();
-    if let Some(timestamp) = event_timestamp_seconds(value) {
-        metrics()
-            .remote_last_event_timestamp
-            .with_label_values(&[sender])
-            .set(timestamp);
+fn priority_label(value: &Value) -> &str {
+    match value.get("PRIORITY").and_then(Value::as_str) {
+        Some(priority @ ("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7")) => priority,
+        _ => "unknown",
     }
 }
 
-fn apply_event(value: &Value) {
-    let priority = value
-        .get("PRIORITY")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let transport = value
-        .get("_TRANSPORT")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    metrics()
+fn transport_label(value: &Value) -> &str {
+    // Trusted journald transport types. Future or malformed values share a
+    // fixed bucket instead of creating unbounded counter label cardinality.
+    match value.get("_TRANSPORT").and_then(Value::as_str) {
+        Some(transport @ ("audit" | "driver" | "syslog" | "journal" | "stdout" | "kernel")) => {
+            transport
+        }
+        _ => "unknown",
+    }
+}
+
+fn observe_timestamp(metric: &GaugeVec, labels: &[&str], value: &Value) {
+    if let Some(timestamp) = event_timestamp_seconds(value) {
+        let gauge = metric.with_label_values(labels);
+        gauge.set(gauge.get().max(timestamp));
+    }
+}
+
+fn apply_remote_event(metrics: &JournalMetrics, senders: &mut SenderAdmission, value: &Value) {
+    let priority = priority_label(value);
+    match senders.admit(value.get("SYSLOG_IDENTIFIER").and_then(Value::as_str)) {
+        Ok(sender) => {
+            metrics
+                .remote_events_total
+                .with_label_values(&[sender, priority])
+                .inc();
+            observe_timestamp(&metrics.remote_last_event_timestamp, &[sender], value);
+        }
+        Err(reason) => {
+            metrics
+                .remote_untracked_events_total
+                .with_label_values(&[reason, priority])
+                .inc();
+        }
+    }
+}
+
+fn apply_event(metrics: &JournalMetrics, value: &Value) {
+    metrics
         .events_total
-        .with_label_values(&[priority, transport])
+        .with_label_values(&[priority_label(value), transport_label(value)])
         .inc();
     let message = value
         .get("MESSAGE")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(kind) = classify(message) else {
-        return;
-    };
-    metrics().critical_total.with_label_values(&[kind]).inc();
-    if let Some(timestamp) = event_timestamp_seconds(value) {
-        metrics()
-            .last_critical_timestamp
-            .with_label_values(&[kind])
-            .set(timestamp);
+    if let Some(kind) = classify(message) {
+        metrics.critical_total.with_label_values(&[kind]).inc();
+        observe_timestamp(&metrics.last_critical_timestamp, &[kind], value);
     }
 }
 
@@ -363,11 +418,18 @@ fn collect(settings: &JournalSettings, cursors: Option<Cursors>) -> Result<Journ
 }
 
 fn apply_batch(batch: JournalBatch) -> CollectionReport {
+    let metrics = metrics();
     for event in &batch.local_events {
-        apply_event(event);
+        apply_event(metrics, event);
     }
-    for event in &batch.remote_events {
-        apply_remote_event(event);
+    {
+        let mut senders = metrics
+            .senders
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for event in &batch.remote_events {
+            apply_remote_event(metrics, &mut senders, event);
+        }
     }
     // Commit the cursors only after the corresponding events have been
     // applied. The refresh handoff guarantees this runs before new work.
@@ -455,6 +517,117 @@ mod tests {
         );
         assert_eq!(classify("watchdog: BUG: soft lockup"), Some("watchdog"));
         assert_eq!(classify("ordinary informational message"), None);
+    }
+
+    #[test]
+    fn bounded_sender_admission_preserves_counts_and_exact_identities() {
+        let registry = Registry::new();
+        let metrics = JournalMetrics::new(&registry, 2);
+        let mut senders = metrics.senders.lock().unwrap();
+        for (sender, priority, timestamp) in [
+            ("first", "3", "3000000"),
+            ("unknown", "5", "1000000"),
+            ("first", "3", "1000000"),
+            ("overflow", "4", "4000000"),
+            ("another", "malformed", "5000000"),
+            ("", "4", "6000000"),
+        ] {
+            apply_remote_event(
+                &metrics,
+                &mut senders,
+                &serde_json::json!({
+                    "SYSLOG_IDENTIFIER": sender, "PRIORITY": priority, "__REALTIME_TIMESTAMP": timestamp
+                }),
+            );
+        }
+        apply_remote_event(
+            &metrics,
+            &mut senders,
+            &serde_json::json!({
+                "SYSLOG_IDENTIFIER": "x".repeat(MAX_SENDER_BYTES + 1), "PRIORITY": "3"
+            }),
+        );
+        assert_eq!(senders.admitted.len(), 2);
+        let count = metrics
+            .remote_events_total
+            .with_label_values(&["first", "3"]);
+        assert_eq!(count.get(), 2);
+        assert_eq!(
+            metrics
+                .remote_last_event_timestamp
+                .with_label_values(&["first"])
+                .get(),
+            3.0
+        );
+        assert_eq!(
+            metrics
+                .remote_events_total
+                .with_label_values(&["unknown", "5"])
+                .get(),
+            1
+        );
+        for (reason, priority) in [
+            ("sender_limit", "4"),
+            ("sender_limit", "unknown"),
+            ("missing_sender", "4"),
+            ("sender_too_long", "3"),
+        ] {
+            assert_eq!(
+                metrics
+                    .remote_untracked_events_total
+                    .with_label_values(&[reason, priority])
+                    .get(),
+                1
+            );
+        }
+        let families = registry.gather();
+        let tracked = families
+            .iter()
+            .find(|f| f.name() == "journal_remote_syslog_events_total")
+            .unwrap();
+        assert_eq!(tracked.get_metric().len(), 2);
+        let timestamps = families
+            .iter()
+            .find(|f| f.name() == "journal_remote_syslog_last_event_timestamp_seconds")
+            .unwrap();
+        assert_eq!(timestamps.get_metric().len(), 2);
+    }
+
+    #[test]
+    fn critical_event_counts_use_bounded_labels_and_maximum_timestamp() {
+        let registry = Registry::new();
+        let metrics = JournalMetrics::new(&registry, 0);
+        for timestamp in ["3000000", "1000000", "-1", "invalid"] {
+            apply_event(
+                &metrics,
+                &serde_json::json!({
+                    "PRIORITY":"bad", "_TRANSPORT":"unrecognized", "MESSAGE":"XFS detected corruption",
+                    "__REALTIME_TIMESTAMP":timestamp
+                }),
+            );
+        }
+        assert_eq!(
+            metrics
+                .events_total
+                .with_label_values(&["unknown", "unknown"])
+                .get(),
+            4
+        );
+        assert_eq!(
+            metrics
+                .critical_total
+                .with_label_values(&["filesystem_error"])
+                .get(),
+            4
+        );
+        assert_eq!(
+            metrics
+                .last_critical_timestamp
+                .with_label_values(&["filesystem_error"])
+                .get(),
+            3.0
+        );
+        assert_eq!(classify("corruption elsewhere followed by xfs"), None);
     }
 
     #[test]

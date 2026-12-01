@@ -797,7 +797,7 @@
     {
       "name": "journal_events_total",
       "group": "journal",
-      "type": "CounterVec",
+      "type": "IntCounterVec",
       "description": "Incremental journal events collected at warning priority or higher.",
       "labels": [
         "priority",
@@ -807,7 +807,7 @@
     {
       "name": "journal_critical_events_total",
       "group": "journal",
-      "type": "CounterVec",
+      "type": "IntCounterVec",
       "description": "Classified critical operating-system events observed in the journal.",
       "labels": [
         "kind"
@@ -817,7 +817,7 @@
       "name": "journal_last_critical_event_timestamp_seconds",
       "group": "journal",
       "type": "GaugeVec",
-      "description": "Unix timestamp of the most recently observed classified critical event.",
+      "description": "Maximum Unix event timestamp observed for each classified critical event kind.",
       "labels": [
         "kind"
       ]
@@ -825,8 +825,8 @@
     {
       "name": "journal_remote_syslog_events_total",
       "group": "journal",
-      "type": "CounterVec",
-      "description": "Remote syslog events ingested by udp514-journal.",
+      "type": "IntCounterVec",
+      "description": "Remote syslog events ingested by udp514-journal for admitted senders.",
       "labels": [
         "sender",
         "priority"
@@ -836,9 +836,19 @@
       "name": "journal_remote_syslog_last_event_timestamp_seconds",
       "group": "journal",
       "type": "GaugeVec",
-      "description": "Unix timestamp of the most recent remote syslog event by sender.",
+      "description": "Maximum Unix event timestamp observed for each admitted remote syslog sender.",
       "labels": [
         "sender"
+      ]
+    },
+    {
+      "name": "journal_remote_syslog_untracked_events_total",
+      "group": "journal",
+      "type": "IntCounterVec",
+      "description": "Remote syslog events without an admitted sender identity, by reason and priority.",
+      "labels": [
+        "reason",
+        "priority"
       ]
     },
     {
@@ -4913,7 +4923,8 @@
         "journal_critical_events_total",
         "journal_last_critical_event_timestamp_seconds",
         "journal_remote_syslog_events_total",
-        "journal_remote_syslog_last_event_timestamp_seconds"
+        "journal_remote_syslog_last_event_timestamp_seconds",
+        "journal_remote_syslog_untracked_events_total"
       ]
     },
     {
