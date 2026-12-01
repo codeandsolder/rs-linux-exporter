@@ -1,9 +1,9 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
 use crate::metric_support::prometheus_u64;
-use crate::sysfs::{read_trimmed, read_u64};
+use crate::sysfs::AttributeAvailability::Optional;
+use crate::sysfs::{read_trimmed, read_u64, scan_named_directory};
 use prometheus::{GaugeVec, Registry};
-use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -84,31 +84,20 @@ fn update_metrics_from_path(metrics: &RaplMetrics, base: &Path) -> CollectionRep
     metrics.energy_joules.reset();
     metrics.max_energy_joules.reset();
 
-    let Ok(entries) = fs::read_dir(base) else {
-        return CollectionReport::error();
-    };
-    let mut report = CollectionReport::success();
     // Every registered powercap zone has a flat sysfs class entry, including
     // subzones at arbitrary depth. Walking each entry exactly once avoids
     // duplicate reads and assumptions about nesting or transport.
-    for entry in entries {
-        let Ok(entry) = entry else {
-            report.record_error();
-            continue;
-        };
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if is_rapl_zone(&name) {
-            report.merge(update_rapl_zone(metrics, &entry.path(), &name));
+    scan_named_directory(base, Optional(&[]), |name, path, report| {
+        if is_rapl_zone(name) {
+            report.merge(update_rapl_zone(metrics, path, name));
         }
-    }
-    report
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
 
     fn create_rapl_zone(dir: &Path, zone_id: &str, name: &str, energy: u64) -> std::path::PathBuf {

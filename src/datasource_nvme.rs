@@ -1,8 +1,8 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
-use crate::sysfs::read_trimmed;
+use crate::sysfs::AttributeAvailability::Optional;
+use crate::sysfs::{numbered_name, read_trimmed, scan_named_directory};
 use prometheus::{GaugeVec, Registry};
-use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -100,34 +100,17 @@ fn update_metrics_from_path(metrics: &NvmeMetrics, base: &Path) -> CollectionRep
     metrics.info.reset();
     metrics.state.reset();
 
-    let Ok(entries) = fs::read_dir(base) else {
-        return CollectionReport::error();
-    };
-    let mut report = CollectionReport::success();
-    for entry in entries {
-        let Ok(entry) = entry else {
-            report.record_error();
-            continue;
-        };
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !name
-            .strip_prefix("nvme")
-            .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()))
-        {
-            continue;
+    scan_named_directory(base, Optional(&[]), |name, path, report| {
+        if numbered_name(name, "nvme") {
+            report.merge(update_nvme_device(metrics, path, name));
         }
-        // sysfs class entries are symlinks to the device directory; no
-        // canonicalization is needed to read the attributes through them.
-        report.merge(update_nvme_device(metrics, &entry.path(), &name));
-    }
-    report
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
 
     fn create_mock_nvme(dir: &Path, name: &str, state: &str) -> std::path::PathBuf {
