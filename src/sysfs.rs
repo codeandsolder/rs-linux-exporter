@@ -42,6 +42,58 @@ where
         .transpose()
 }
 
+/// Some Linux sysfs attributes print an unsigned 32-bit bit pattern using
+/// signed decimal formatting. Accept either representation without sign loss.
+pub fn parse_signed_display_u32(value: &str) -> Option<u32> {
+    value.parse::<u32>().ok().or_else(|| {
+        value
+            .parse::<i32>()
+            .ok()
+            .map(|value| u32::from_ne_bytes(value.to_ne_bytes()))
+    })
+}
+
+/// Availability policy is separate from parsing: a kernel errno that means
+/// "unsupported" must never hide malformed text returned by a successful read.
+#[derive(Clone, Copy, Debug)]
+pub enum AttributeAvailability<'a> {
+    Required,
+    Optional(&'a [rustix::io::Errno]),
+}
+
+pub fn observe_attribute<T>(
+    path: &Path,
+    availability: AttributeAvailability<'_>,
+    parse: impl FnOnce(&str) -> Option<T>,
+    report: &mut CollectionReport,
+) -> Option<T> {
+    let result = match fs::read_to_string(path) {
+        Ok(value) => parse(value.trim())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed sysfs attribute")),
+        Err(error) => {
+            if let AttributeAvailability::Optional(errnos) = availability
+                && (error.kind() == io::ErrorKind::NotFound
+                    || errnos
+                        .iter()
+                        .any(|errno| error.raw_os_error() == Some(errno.raw_os_error())))
+            {
+                return None;
+            }
+            Err(error)
+        }
+    };
+    match result {
+        Ok(value) => Some(value),
+        Err(error) => {
+            report.record_error();
+            if debug_enabled() {
+                eprintln!("attribute {}: {error}", path.display());
+            }
+            None
+        }
+    }
+}
+
 /// Iterate discovered entries without treating a failed readdir as absence.
 pub fn scan_entries(
     entries: fs::ReadDir,
@@ -104,6 +156,29 @@ mod tests {
         fs::write(&file, "42").unwrap();
         assert_eq!(read_optional_number::<u64>(&file).unwrap(), Some(42));
         assert!(read_optional_text(dir.path()).is_err());
+    }
+
+    #[test]
+    fn observation_policy_never_hides_invalid_returned_data() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("value");
+        let mut report = CollectionReport::success();
+        let optional = AttributeAvailability::Optional(&[rustix::io::Errno::INVAL]);
+        let parse = |value: &str| value.parse::<u64>().ok();
+        assert_eq!(observe_attribute(&path, optional, parse, &mut report), None);
+        assert!(report.is_success());
+        assert_eq!(
+            observe_attribute(&path, AttributeAvailability::Required, parse, &mut report),
+            None
+        );
+        fs::write(&path, "invalid").unwrap();
+        assert_eq!(observe_attribute(&path, optional, parse, &mut report), None);
+        fs::write(&path, "7").unwrap();
+        assert_eq!(
+            observe_attribute(&path, optional, parse, &mut report),
+            Some(7)
+        );
+        assert_eq!(report.error_count(), 2);
     }
 
     #[test]
