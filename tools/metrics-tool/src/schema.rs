@@ -583,11 +583,12 @@ mod tests {
     }
 
     #[test]
-    fn every_literal_prometheus_registration_has_the_correct_schema_labels() -> io::Result<()> {
+    fn every_literal_prometheus_registration_has_the_correct_schema_type_and_labels()
+    -> io::Result<()> {
         let root = repository_test_root()?;
         let schema = generate(&root.join("METRICS.md"), false)?;
         let registration = regex::Regex::new(
-            r#"prometheus::register_\w+!\(\s*"([^"]+)",\s*"[^"]*"\s*(?:,\s*&\[([^]]*)\])?"#,
+            r#"prometheus::register_(\w+?)!\(\s*"([^"]+)",\s*"[^"]*"\s*(?:,\s*&\[([^]]*)\])?"#,
         )
         .map_err(io::Error::other)?;
         let label = regex::Regex::new(r#""([^"]+)""#).map_err(io::Error::other)?;
@@ -622,11 +623,31 @@ mod tests {
                     let source = fs::read_to_string(&path)?;
                     for captures in registration.captures_iter(&source) {
                         registrations += 1;
-                        let name = &captures[1];
+                        let name = &captures[2];
                         let metric = by_name.get(name).unwrap_or_else(|| {
                             panic!("{}: {name} is absent from METRICS.md", path.display())
                         });
-                        let mut expected = captures.get(2).map_or_else(Vec::new, |labels| {
+                        let macro_name = captures[1].trim_end_matches("_with_registry");
+                        let expected_kind = match macro_name {
+                            "counter" => "Counter",
+                            "counter_vec" => "CounterVec",
+                            "int_counter" => "IntCounter",
+                            "int_counter_vec" => "IntCounterVec",
+                            "gauge" => "Gauge",
+                            "gauge_vec" => "GaugeVec",
+                            "int_gauge" => "IntGauge",
+                            "int_gauge_vec" => "IntGaugeVec",
+                            other => {
+                                panic!("{}: unknown registration type {other}", path.display())
+                            }
+                        };
+                        assert_eq!(
+                            metric.kind,
+                            expected_kind,
+                            "{}: {name} type",
+                            path.display()
+                        );
+                        let mut expected = captures.get(3).map_or_else(Vec::new, |labels| {
                             label
                                 .captures_iter(labels.as_str())
                                 .map(|value| value[1].to_owned())
