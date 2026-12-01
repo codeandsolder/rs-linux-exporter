@@ -621,7 +621,7 @@ mod tests {
         );
         let families = registry.gather();
         assert!(families.iter().all(|family| !matches!(
-            family.get_name(),
+            family.name(),
             "power_supply_online"
                 | "power_supply_charge_limit_percent"
                 | "power_supply_cycle_count"

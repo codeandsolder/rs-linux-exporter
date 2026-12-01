@@ -223,7 +223,7 @@ mod tests {
             registry
                 .gather()
                 .iter()
-                .find(|f| f.get_name() == "watchdog_info")
+                .find(|f| f.name() == "watchdog_info")
                 .unwrap()
                 .get_metric()
                 .len(),
@@ -245,13 +245,13 @@ mod tests {
             registry
                 .gather()
                 .iter()
-                .all(|f| f.get_name() != "watchdog_info")
+                .all(|f| f.name() != "watchdog_info")
         );
         assert_eq!(
             registry
                 .gather()
                 .iter()
-                .find(|f| f.get_name() == "watchdog_timeout_seconds")
+                .find(|f| f.name() == "watchdog_timeout_seconds")
                 .unwrap()
                 .get_metric()
                 .len(),
