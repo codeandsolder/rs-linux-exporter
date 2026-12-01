@@ -35,6 +35,7 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `background_collector_refresh_in_progress` | GaugeVec | Whether a background collector refresh is in progress. |
 | `background_collector_refresh_success` | GaugeVec | Whether the most recently completed background collector refresh succeeded. |
 | `background_collector_refresh_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently completed background collector refresh. |
+| `background_collector_last_success_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently successful background collector refresh. |
 
 ## cgroup
 
@@ -399,6 +400,8 @@ CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after 
 | `hwmon_temperature_threshold_celsius` | GaugeVec | Hardware monitor temperature threshold in Celsius |
 | `hwmon_alarm` | GaugeVec | Hardware monitor alarm state (1 = asserted) |
 
+The hwmon chip label identifies the driver name; chip_id is the canonical sysfs path (including its kernel-assigned hwmon index). The sensor label is the kernel-provided human-readable label when available; sensor_id is the exact ABI channel, such as temp1 or in0. These identities prevent duplicate driver and channel labels from overwriting one another.
+
 ## ipmi
 
 | Metric | Type | Description |
@@ -492,7 +495,7 @@ CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after 
 | `zfs_pool_iops` | GaugeVec | ZFS pool average operations per second reported by zpool iostat. |
 | `zfs_pool_bandwidth_bytes_per_second` | GaugeVec | ZFS pool average bandwidth reported by zpool iostat. |
 | `zfs_pool_errors` | GaugeVec | Current ZFS pool read/write/checksum error counters. |
-| `zfs_vdev_errors` | GaugeVec | Current ZFS vdev read/write/checksum error counters. |
+| `zfs_vdev_errors` | GaugeVec | Current ZFS vdev read/write/checksum error counters, keyed by stable vdev GUID. |
 
 ## softnet
 
@@ -597,11 +600,11 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 
 ### amdgpu_dpm_clock_hz labels: `card`, `domain`
 
-### hwmon_frequency_hertz labels: `chip`, `sensor`
+### hwmon_frequency_hertz labels: `chip`, `chip_id`, `sensor`, `sensor_id`
 
-### hwmon_temperature_threshold_celsius labels: `chip`, `sensor`, `threshold`
+### hwmon_temperature_threshold_celsius labels: `chip`, `chip_id`, `sensor`, `sensor_id`, `threshold`
 
-### hwmon_alarm labels: `chip`, `sensor`, `kind`
+### hwmon_alarm labels: `chip`, `chip_id`, `sensor`, `sensor_id`, `kind`
 
 ### laptop_lid_closed labels: `lid`
 
@@ -1051,6 +1054,8 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 ### background_collector_refresh_success labels: `collector`
 
 ### background_collector_refresh_timestamp_seconds labels: `collector`
+
+### background_collector_last_success_timestamp_seconds labels: `collector`
 
 ### procfs (raw metric families)
 
@@ -1550,11 +1555,11 @@ Common section prefixes include:
 `thermal_zone_trip_point_celsius`: `zone`, `type`, `trip_point`, `trip_type`
 `thermal_cooling_device_cur_state`: `device`, `type`
 `thermal_cooling_device_max_state`: `device`, `type`
-`hwmon_temperature_celsius`: `chip`, `sensor`
-`hwmon_fan_rpm`: `chip`, `sensor`
-`hwmon_voltage_volts`: `chip`, `sensor`
-`hwmon_power_watts`: `chip`, `sensor`
-`hwmon_current_amps`: `chip`, `sensor`
+`hwmon_temperature_celsius`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_fan_rpm`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_voltage_volts`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_power_watts`: `chip`, `chip_id`, `sensor`, `sensor_id`
+`hwmon_current_amps`: `chip`, `chip_id`, `sensor`, `sensor_id`
 `edac_mc_info`: `controller`, `mc_name`
 `edac_mc_correctable_errors_total`: `controller`
 `edac_mc_uncorrectable_errors_total`: `controller`

@@ -1,12 +1,13 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
 use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
+use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, Gauge, GaugeVec};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::os::unix::net::UnixStream;
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -80,6 +81,9 @@ struct JsonDuration {
 
 impl JsonDuration {
     fn total_nanos(self) -> Result<u64, String> {
+        if self.nanos >= 1_000_000_000 {
+            return Err("invalid sccache duration nanosecond component".to_owned());
+        }
         self.secs
             .checked_mul(1_000_000_000)
             .and_then(|seconds| seconds.checked_add(u64::from(self.nanos)))
@@ -102,31 +106,52 @@ struct CacheLevelStats {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
 struct ServerStats {
     compile_requests: u64,
+    #[serde(default)]
     requests_unsupported_compiler: u64,
+    #[serde(default)]
     requests_not_compile: u64,
+    #[serde(default)]
     requests_not_cacheable: u64,
     requests_executed: u64,
+    #[serde(default)]
     cache_errors: PerLanguageCount,
+    #[serde(default)]
     cache_hits: PerLanguageCount,
+    #[serde(default)]
     cache_misses: PerLanguageCount,
+    #[serde(default)]
     cache_timeouts: u64,
+    #[serde(default)]
     cache_read_errors: u64,
+    #[serde(default)]
     non_cacheable_compilations: u64,
+    #[serde(default)]
     forced_recaches: u64,
+    #[serde(default)]
     cache_write_errors: u64,
+    #[serde(default)]
     cache_writes: u64,
+    #[serde(default)]
     cache_write_duration: JsonDuration,
+    #[serde(default)]
     cache_read_hit_duration: JsonDuration,
+    #[serde(default)]
     compilations: u64,
+    #[serde(default)]
     compiler_write_duration: JsonDuration,
+    #[serde(default)]
     compile_fails: u64,
+    #[serde(default)]
     not_cached: BTreeMap<String, u64>,
+    #[serde(default)]
     not_cached_crate_types: BTreeMap<String, u64>,
+    #[serde(default)]
     dist_compiles: BTreeMap<String, u64>,
+    #[serde(default)]
     dist_errors: u64,
+    #[serde(default)]
     multi_level: Option<Vec<CacheLevelStats>>,
 }
 
@@ -420,40 +445,13 @@ impl SccacheMetrics {
             .filter(|key| !seen.contains(*key))
             .cloned()
             .collect();
-        for key in stale {
-            let labels: Vec<&str> = key.labels.iter().map(String::as_str).collect();
-            if let Err(error) = self.counter_vec(key.family).remove_label_values(&labels)
-                && debug_enabled()
-            {
-                eprintln!("sccache: failed to remove stale counter labels {labels:?}: {error}");
-            }
-            let removed = previous.remove(&key);
-            debug_assert!(removed.is_some(), "tracked sccache key must still exist");
-        }
-        CollectionReport::success()
-    }
-
-    fn clear_unavailable(&self) -> CollectionReport {
-        self.info.reset();
-        self.cache_size_bytes.reset();
-        self.dist_status.reset();
-        self.preprocessor_cache_mode.set(f64::NAN);
-        self.basedirs.set(f64::NAN);
-        self.cache_levels.set(f64::NAN);
-
-        let Ok(mut previous) = self.previous.lock() else {
-            return CollectionReport::error();
-        };
-        let stale: Vec<_> = previous.keys().cloned().collect();
         let mut report = CollectionReport::success();
         for key in stale {
             let labels: Vec<&str> = key.labels.iter().map(String::as_str).collect();
             if let Err(error) = self.counter_vec(key.family).remove_label_values(&labels) {
                 report.record_error();
                 if debug_enabled() {
-                    eprintln!(
-                        "sccache: failed to remove unavailable counter labels {labels:?}: {error}"
-                    );
+                    eprintln!("sccache: failed to remove stale counter labels {labels:?}: {error}");
                 }
             }
             let removed = previous.remove(&key);
@@ -715,90 +713,125 @@ fn dist_snapshot(info: DistInfo) -> DistSnapshot {
     }
 }
 
-fn run_sccache(config: &AppConfig, args: &[&str]) -> Result<String, String> {
-    let mut command = Command::new(&config.sccache_binary);
-    let _command = command.args(args);
-    if let Some(path) = config.sccache_server_uds.as_deref() {
-        let _command = command
-            .env_remove("SCCACHE_SERVER_PORT")
-            .env("SCCACHE_SERVER_UDS", path);
-    } else {
-        let _command = command
-            .env(
-                "SCCACHE_SERVER_PORT",
-                config.sccache_server_port.to_string(),
-            )
-            .env_remove("SCCACHE_SERVER_UDS");
-    }
-    crate::subprocess::run_bounded(
-        command,
-        Duration::from_millis(config.sccache_timeout_ms),
-        crate::subprocess::DEFAULT_MAX_OUTPUT_BYTES,
-        "sccache command",
-    )
-    .map_err(|error| error.to_string())
+struct SccacheSettings {
+    binary: String,
+    port: u16,
+    uds: Option<String>,
+    timeout: Duration,
+    collect_dist_status: bool,
 }
 
-fn daemon_reachable(config: &AppConfig) -> Result<(), String> {
-    if let Some(path) = config.sccache_server_uds.as_deref() {
-        return UnixStream::connect(path)
+impl SccacheSettings {
+    fn from_config(config: &AppConfig) -> Self {
+        Self {
+            binary: config.sccache_binary.clone(),
+            port: config.sccache_server_port,
+            uds: config.sccache_server_uds.clone(),
+            timeout: Duration::from_millis(config.sccache_timeout_ms),
+            collect_dist_status: config.sccache_collect_dist_status,
+        }
+    }
+
+    fn run(&self, args: &[&str]) -> Result<String, String> {
+        let mut command = Command::new(&self.binary);
+        let _command = command.args(args);
+        if let Some(path) = self.uds.as_deref() {
+            let _command = command
+                .env_remove("SCCACHE_SERVER_PORT")
+                .env("SCCACHE_SERVER_UDS", path);
+        } else {
+            let _command = command
+                .env("SCCACHE_SERVER_PORT", self.port.to_string())
+                .env_remove("SCCACHE_SERVER_UDS");
+        }
+        crate::subprocess::run_bounded(
+            command,
+            self.timeout,
+            crate::subprocess::DEFAULT_MAX_OUTPUT_BYTES,
+            "sccache command",
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    fn daemon_reachable(&self) -> Result<(), String> {
+        if let Some(path) = self.uds.as_deref() {
+            // Linux's blocking Unix connect can wait indefinitely on a full
+            // listener backlog. A nonblocking probe fails this refresh instead.
+            return crate::unix_socket::probe(Path::new(path))
+                .map_err(|error| format!("connect to sccache daemon at {path}: {error}"));
+        }
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        TcpStream::connect_timeout(&addr, self.timeout.min(Duration::from_millis(250)))
             .map(|_| ())
-            .map_err(|error| format!("connect to sccache daemon at {path}: {error}"));
+            .map_err(|error| format!("connect to sccache daemon at {addr}: {error}"))
     }
 
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, config.sccache_server_port));
-    TcpStream::connect_timeout(
-        &addr,
-        Duration::from_millis(config.sccache_timeout_ms.min(250)),
-    )
-    .map(|_| ())
-    .map_err(|error| format!("connect to sccache daemon at {addr}: {error}"))
+    fn collect_stats(&self) -> Result<Snapshot, String> {
+        self.daemon_reachable()?;
+        let output = self.run(&["--show-stats", "--stats-format", "json"])?;
+        // show-stats can synthesize an empty snapshot if the daemon vanishes
+        // after the initial probe. Reject an observed disappearance.
+        self.daemon_reachable()?;
+        let info: ServerInfo = serde_json::from_str(&output)
+            .map_err(|error| format!("parse sccache stats JSON: {error}"))?;
+        snapshot_from_info(info)
+    }
+
+    fn collect_dist_status(&self) -> Result<DistSnapshot, String> {
+        self.daemon_reachable()?;
+        let output = self.run(&["--dist-status"])?;
+        let info: DistInfo = serde_json::from_str(&output)
+            .map_err(|error| format!("parse sccache dist-status JSON: {error}"))?;
+        Ok(dist_snapshot(info))
+    }
 }
 
-fn collect_stats(config: &AppConfig) -> Result<Snapshot, String> {
-    daemon_reachable(config)?;
-    let output = run_sccache(config, &["--show-stats", "--stats-format", "json"])?;
-    let info: ServerInfo = serde_json::from_str(&output)
-        .map_err(|error| format!("parse sccache stats JSON: {error}"))?;
-    snapshot_from_info(info)
+struct RefreshSnapshot {
+    stats: Snapshot,
+    dist: Option<Result<DistSnapshot, String>>,
 }
 
-fn collect_dist_status(config: &AppConfig) -> Result<DistSnapshot, String> {
-    daemon_reachable(config)?;
-    let output = run_sccache(config, &["--dist-status"])?;
-    let info: DistInfo = serde_json::from_str(&output)
-        .map_err(|error| format!("parse sccache dist-status JSON: {error}"))?;
-    Ok(dist_snapshot(info))
+static REFRESH: Mutex<RefreshState<RefreshSnapshot>> = Mutex::new(RefreshState::new());
+
+fn collect(settings: &SccacheSettings) -> Result<RefreshSnapshot, String> {
+    let stats = settings.collect_stats()?;
+    let dist = settings
+        .collect_dist_status
+        .then(|| settings.collect_dist_status());
+    Ok(RefreshSnapshot { stats, dist })
+}
+
+fn apply_refresh(snapshot: RefreshSnapshot) -> CollectionReport {
+    let metrics = metrics();
+    let mut report = metrics.apply(snapshot.stats);
+    match snapshot.dist {
+        Some(Ok(dist)) => metrics.apply_dist(dist),
+        Some(Err(error)) => {
+            metrics.dist_status.reset();
+            if debug_enabled() {
+                eprintln!("sccache dist-status: {error}");
+            }
+            report.record_error();
+        }
+        None => metrics.dist_status.reset(),
+    }
+    report
 }
 
 pub fn update_metrics(config: &AppConfig) -> CollectionReport {
-    let snapshot = match collect_stats(config) {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("sccache: {error}");
-            }
-            let mut report = CollectionReport::error();
-            if let Some(metrics) = SCCACHE_METRICS.get() {
-                report.merge(metrics.clear_unavailable());
-            }
-            return report;
-        }
-    };
-    let mut report = metrics().apply(snapshot);
-    metrics().dist_status.reset();
-    if config.sccache_collect_dist_status {
-        match collect_dist_status(config) {
-            Ok(snapshot) => metrics().apply_dist(snapshot),
-            Err(error) => {
-                if debug_enabled() {
-                    eprintln!("sccache dist-status: {error}");
-                }
-                report.record_error();
-            }
-        }
-    }
-    report
+    // At most one collection is active; a busy daemon must not block other
+    // collectors or cause a queue of new subprocesses. Retain the last
+    // completed snapshot across failed refreshes to preserve counter continuity.
+    poll_background(
+        &REFRESH,
+        Duration::ZERO,
+        "sccache",
+        || {
+            let settings = SccacheSettings::from_config(config);
+            move || collect(&settings)
+        },
+        |snapshot, _| apply_refresh(snapshot),
+    )
 }
 
 #[cfg(test)]
@@ -908,49 +941,31 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_collection_removes_stale_labeled_series() {
-        let mut snapshot = Snapshot {
-            version: "test-version".to_string(),
-            basedirs: 2,
-            cache_levels: 1,
-            ..Snapshot::default()
+    fn full_unix_backlog_rejects_reachability_probe_without_waiting() {
+        let dir = tempfile::tempdir().expect("temporary directory");
+        let path = dir.path().join("sccache.sock");
+        let (_listener, _peer) = crate::unix_socket::saturated_listener(&path);
+        let settings = SccacheSettings {
+            binary: "unused".to_owned(),
+            port: 0,
+            uds: Some(path.to_str().expect("path").to_owned()),
+            timeout: Duration::from_secs(1),
+            collect_dist_status: false,
         };
-        push_counter(
-            &mut snapshot,
-            CounterFamily::Requests,
-            &["compile"],
-            10,
-            1.0,
-        );
-        let metrics = metrics();
-        assert!(metrics.apply(snapshot).is_success());
-        let series_count = |families: Vec<prometheus::proto::MetricFamily>| {
-            families
-                .iter()
-                .map(|family| family.get_metric().len())
-                .sum::<usize>()
-        };
-        assert_eq!(
-            series_count(prometheus::core::Collector::collect(&metrics.requests)),
-            1
-        );
-        assert_eq!(
-            series_count(prometheus::core::Collector::collect(&metrics.info)),
-            1
-        );
+        assert!(settings.daemon_reachable().is_err());
+    }
 
-        assert!(metrics.clear_unavailable().is_success());
-        assert_eq!(
-            series_count(prometheus::core::Collector::collect(&metrics.requests)),
-            0
+    #[test]
+    fn rejects_incomplete_core_stats_and_invalid_duration() {
+        assert!(serde_json::from_str::<ServerInfo>(r#"{"stats":{},"version":"test"}"#).is_err());
+        assert!(
+            JsonDuration {
+                secs: 1,
+                nanos: 1_000_000_000
+            }
+            .total_nanos()
+            .is_err()
         );
-        assert_eq!(
-            series_count(prometheus::core::Collector::collect(&metrics.info)),
-            0
-        );
-        assert!(metrics.preprocessor_cache_mode.get().is_nan());
-        assert!(metrics.basedirs.get().is_nan());
-        assert!(metrics.cache_levels.get().is_nan());
     }
 
     #[test]
