@@ -1,9 +1,10 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
-use crate::runtime::debug_enabled;
-use prometheus::GaugeVec;
+use crate::sysfs::AttributeAvailability::Optional;
+use crate::sysfs::{AttributeAvailability, observe_attribute};
+use prometheus::{GaugeVec, Registry};
+use rustix::io::Errno;
 use std::fs;
-use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -36,9 +37,9 @@ struct DmiMetrics {
 }
 
 impl DmiMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            info: prometheus::register_gauge_vec!(
+            info: prometheus::register_gauge_vec_with_registry!(
                 "dmi_info",
                 "DMI information exposed by /sys/class/dmi/id.",
                 &[
@@ -62,7 +63,8 @@ impl DmiMetrics {
                     "product_uuid",
                     "product_version",
                     "system_vendor"
-                ]
+                ],
+                registry
             )
             .or_exit("dmi_info"),
         }
@@ -72,73 +74,92 @@ impl DmiMetrics {
 static METRICS: OnceLock<DmiMetrics> = OnceLock::new();
 
 fn metrics() -> &'static DmiMetrics {
-    METRICS.get_or_init(DmiMetrics::new)
+    METRICS.get_or_init(|| DmiMetrics::new(prometheus::default_registry()))
 }
 
-fn read_optional(path: &Path) -> Result<String, String> {
-    match fs::read(path) {
-        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).trim().to_string()),
-        Err(error)
-            if matches!(
-                error.kind(),
-                ErrorKind::NotFound | ErrorKind::PermissionDenied
-            ) =>
-        {
-            Ok(String::new())
+// These are the only mode-0400 fields in Linux drivers/firmware/dmi-id.c.
+// They are optional when the exporter lacks the privilege to read them.
+fn field_availability(filename: &str) -> AttributeAvailability<'static> {
+    match filename {
+        "board_serial" | "chassis_serial" | "product_serial" | "product_uuid" => {
+            Optional(&[Errno::ACCES, Errno::PERM])
         }
-        Err(error) => Err(format!("failed to read {}: {error}", path.display())),
+        _ => Optional(&[]),
     }
 }
 
-fn read_labels(root: &Path) -> Result<Vec<String>, String> {
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
-    FIELDS
-        .iter()
-        .map(|(filename, _)| read_optional(&root.join(filename)))
-        .collect()
-}
-
-fn update_metrics_from_path(root: &Path) -> CollectionReport {
-    let values = match read_labels(root) {
-        Ok(values) => values,
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("dmi: {error}");
-            }
-            metrics().info.reset();
-            return CollectionReport::error();
+fn update_metrics_from_path(metrics: &DmiMetrics, root: &Path) -> CollectionReport {
+    metrics.info.reset();
+    match fs::metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return CollectionReport::success();
         }
-    };
-    metrics().info.reset();
-    if values.is_empty() || values.iter().all(String::is_empty) {
-        return CollectionReport::success();
+        _ => return CollectionReport::error(),
     }
-    let labels = values.iter().map(String::as_str).collect::<Vec<_>>();
-    metrics().info.with_label_values(&labels).set(1.0);
-    CollectionReport::success()
+    let mut report = CollectionReport::success();
+    let values = FIELDS.map(|(filename, _)| {
+        observe_attribute(
+            &root.join(filename),
+            field_availability(filename),
+            |value| Some(value.to_owned()),
+            &mut report,
+        )
+        .unwrap_or_default()
+    });
+    if values.iter().any(|value| !value.is_empty()) {
+        let labels = values.each_ref().map(String::as_str);
+        metrics.info.with_label_values(&labels).set(1.0);
+    }
+    report
 }
 
 pub fn update_metrics() -> CollectionReport {
-    update_metrics_from_path(Path::new(DMI_PATH))
+    update_metrics_from_path(metrics(), Path::new(DMI_PATH))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FIELDS, read_labels};
-    use std::fs;
+    use super::*;
 
     #[test]
-    fn reads_present_fields_and_leaves_missing_fields_empty() {
+    fn dmi_retains_good_fields_and_reports_invalid_public_data() {
         let temp = tempfile::tempdir().unwrap();
-        fs::write(temp.path().join("product_name"), "Example Box\n").unwrap();
-        let values = read_labels(temp.path()).unwrap();
-        assert_eq!(values.len(), FIELDS.len());
-        let product_name = FIELDS
-            .iter()
-            .position(|(filename, _)| *filename == "product_name")
-            .unwrap();
-        assert_eq!(values[product_name], "Example Box");
+        let registry = Registry::new();
+        let metrics = DmiMetrics::new(&registry);
+        let root = temp.path();
+        fs::write(root.join("product_name"), "Example Box\n").unwrap();
+        fs::write(root.join("bios_vendor"), [0xff]).unwrap();
+        fs::create_dir(root.join("board_name")).unwrap();
+        assert_eq!(update_metrics_from_path(&metrics, root).error_count(), 2);
+        let families = registry.gather();
+        let info = families.iter().find(|f| f.name() == "dmi_info").unwrap();
+        let labels = info.get_metric()[0].get_label();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.name() == "product_name" && label.value() == "Example Box")
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.name() == "board_name" && label.value().is_empty())
+        );
+        assert!(update_metrics_from_path(&metrics, &root.join("absent")).is_success());
+        assert!(registry.gather().is_empty());
+    }
+
+    #[test]
+    fn permission_absence_is_limited_to_kernel_restricted_fields() {
+        for (filename, _) in FIELDS {
+            let AttributeAvailability::Optional(errnos) = field_availability(filename) else {
+                panic!("DMI fields are optional");
+            };
+            let restricted = matches!(
+                filename,
+                "board_serial" | "chassis_serial" | "product_serial" | "product_uuid"
+            );
+            assert_eq!(errnos.contains(&Errno::ACCES), restricted);
+        }
     }
 }
