@@ -88,6 +88,6 @@ mod tests {
 
     #[test]
     fn build_version_is_non_empty() {
-        assert!(!env!("CARGO_PKG_VERSION").is_empty());
+        assert_ne!(env!("CARGO_PKG_VERSION"), "");
     }
 }

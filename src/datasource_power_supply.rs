@@ -591,7 +591,10 @@ mod tests {
         let registry = Registry::new();
         let metrics = PowerSupplyMetrics::new(&registry);
         assert!(!update_power_supply(&metrics, dir.path(), "BAT0").is_success());
-        assert!(registry.gather().is_empty());
+        assert_eq!(
+            registry.gather(),
+            [] as [prometheus::proto::MetricFamily; 0]
+        );
     }
     #[test]
     fn malformed_optional_properties_report_errors_without_losing_valid_values() {

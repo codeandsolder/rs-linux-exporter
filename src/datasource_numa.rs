@@ -233,6 +233,7 @@ other_node 789
 
     #[test]
     fn memory_units_are_not_confused() {
+        use prometheus::core::Collector;
         let metrics = local_metrics();
         let content =
             "Node 0 MemTotal: 16 kB\nNode 0 HugePages_Total: 7\nNode 0 HugePages_Free: 3\n";
@@ -258,7 +259,6 @@ other_node 789
                 .get(),
             3.0
         );
-        use prometheus::core::Collector;
         assert_eq!(metrics.meminfo.collect()[0].get_metric().len(), 1);
     }
 

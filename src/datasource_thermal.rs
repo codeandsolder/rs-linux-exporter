@@ -276,10 +276,9 @@ mod tests {
         fs::remove_dir_all(zone).unwrap();
         assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
         assert_eq!(metrics.zone_count.get(), 0.0);
-        assert!(
-            prometheus::core::Collector::collect(&metrics.zone_temperature_celsius)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.zone_temperature_celsius)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
     }
 

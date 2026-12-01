@@ -156,7 +156,10 @@ mod tests {
             };
             assert_eq!(metric["type"], expected_type);
             assert_eq!(metric["description"], observation.help);
-            assert!(metric["labels"].as_array().unwrap().is_empty());
+            assert_eq!(
+                metric["labels"].as_array().unwrap().as_slice(),
+                &[] as &[serde_json::Value]
+            );
             assert!(text.contains(&format!("# TYPE {name} {}\n", observation.kind.as_str())));
             let row = rows.iter().find(|row| row["_name_"] == name).unwrap();
             assert_eq!(

@@ -477,7 +477,7 @@ mod tests {
         assert_eq!(batch.cursor, Cursor::After("second".to_owned()));
         assert_eq!(batch.report.error_count(), 1);
         let batch = parse_prefix(previous.clone(), b"not-json\n{\"__CURSOR\":\"later\"}\n");
-        assert!(batch.events.is_empty());
+        assert_eq!(batch.events, [] as [Value; 0]);
         assert_eq!(batch.cursor, previous);
         assert_eq!(batch.report.error_count(), 1);
     }
@@ -495,7 +495,7 @@ mod tests {
         assert_eq!(batch.cursor, Cursor::After("first".to_owned()));
         assert!(!batch.report.is_success());
         let batch = parse_prefix(Cursor::Beginning, b"{}\n");
-        assert!(batch.events.is_empty());
+        assert_eq!(batch.events, [] as [Value; 0]);
         assert_eq!(batch.cursor, Cursor::Beginning);
         assert!(!batch.report.is_success());
     }
@@ -505,7 +505,7 @@ mod tests {
         let previous = Cursor::After("old".to_owned());
         let batch = parse_prefix(previous.clone(), b"-- No entries --\n");
         assert_eq!(batch.cursor, previous);
-        assert!(batch.events.is_empty());
+        assert_eq!(batch.events, [] as [Value; 0]);
         assert!(batch.report.is_success());
     }
 
@@ -570,7 +570,7 @@ mod tests {
                 .get(),
             1
         );
-        for (reason, priority) in [
+        for labels in [
             ("sender_limit", "4"),
             ("sender_limit", "unknown"),
             ("missing_sender", "4"),
@@ -579,7 +579,7 @@ mod tests {
             assert_eq!(
                 metrics
                     .remote_untracked_events_total
-                    .with_label_values(&[reason, priority])
+                    .with_label_values(&<[&str; 2]>::from(labels))
                     .get(),
                 1
             );
@@ -645,6 +645,6 @@ mod tests {
     #[test]
     fn converts_journal_realtime_timestamp() {
         let value = serde_json::json!({"__REALTIME_TIMESTAMP": "1234567"});
-        assert_eq!(event_timestamp_seconds(&value), Some(1.234567));
+        assert_eq!(event_timestamp_seconds(&value), Some(1.234_567));
     }
 }

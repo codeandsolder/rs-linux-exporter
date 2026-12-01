@@ -163,10 +163,9 @@ mod tests {
                 .get(),
             1.0
         );
-        assert!(
-            prometheus::core::Collector::collect(&metrics.clocksource_available)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.clocksource_available)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
     }
 
