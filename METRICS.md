@@ -571,8 +571,8 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --section procfs
 
 The generator now applies common operational defaults:
 
-- Counter-like metrics (`_total`, known counter families) are converted with `rate(...[5m])` by default.
-- Network counter fields that contain `byte`/`octet` are emitted as `rate(...[5m]) * 8` to produce bits/sec.
+- Native counter families and explicitly annotated cumulative fields in mixed raw families are converted with `rate(...[5m])` by default. Unknown fields and gauges remain raw; names alone never determine rate semantics.
+- Field annotations in the catalog below define count, byte, KiB and 512-byte-sector counters. Byte-oriented rates are converted to bits/sec using their actual units. Raw RAPL energy registers and nonmonotonic values are not treated as counters.
 - Use `--disable-auto-rate` to turn this off.
 - Use `--rate-window` to change the default rate interval (for example `--rate-window 1m`).
 - If you want to use a literal datasource UID/name (`VictoriaMetrics`), pass `--datasource-literal`.
@@ -1173,12 +1173,12 @@ The `cpu` label is dynamic: `total`, `cpu0`, `cpu1`, etc.
 - `nr_zspages`
 - `nr_free_cma`
 - `nr_unaccepted`
-- `numa_hit`
-- `numa_miss`
-- `numa_foreign`
-- `numa_interleave`
-- `numa_local`
-- `numa_other`
+- `numa_hit` (counter)
+- `numa_miss` (counter)
+- `numa_foreign` (counter)
+- `numa_interleave` (counter)
+- `numa_local` (counter)
+- `numa_other` (counter)
 - `nr_inactive_anon`
 - `nr_active_anon`
 - `nr_inactive_file`
@@ -1189,13 +1189,13 @@ The `cpu` label is dynamic: `total`, `cpu0`, `cpu1`, etc.
 - `nr_isolated_anon`
 - `nr_isolated_file`
 - `workingset_nodes`
-- `workingset_refault_anon`
-- `workingset_refault_file`
-- `workingset_activate_anon`
-- `workingset_activate_file`
-- `workingset_restore_anon`
-- `workingset_restore_file`
-- `workingset_nodereclaim`
+- `workingset_refault_anon` (counter)
+- `workingset_refault_file` (counter)
+- `workingset_activate_anon` (counter)
+- `workingset_activate_file` (counter)
+- `workingset_restore_anon` (counter)
+- `workingset_restore_file` (counter)
+- `workingset_nodereclaim` (counter)
 - `nr_anon_pages`
 - `nr_mapped`
 - `nr_file_pages`
@@ -1207,190 +1207,190 @@ The `cpu` label is dynamic: `total`, `cpu0`, `cpu1`, etc.
 - `nr_file_hugepages`
 - `nr_file_pmdmapped`
 - `nr_anon_transparent_hugepages`
-- `nr_vmscan_write`
-- `nr_vmscan_immediate_reclaim`
-- `nr_dirtied`
-- `nr_written`
-- `nr_throttled_written`
+- `nr_vmscan_write` (counter)
+- `nr_vmscan_immediate_reclaim` (counter)
+- `nr_dirtied` (counter)
+- `nr_written` (counter)
+- `nr_throttled_written` (counter)
 - `nr_kernel_misc_reclaimable`
-- `nr_foll_pin_acquired`
-- `nr_foll_pin_released`
+- `nr_foll_pin_acquired` (counter)
+- `nr_foll_pin_released` (counter)
 - `nr_kernel_stack`
 - `nr_page_table_pages`
 - `nr_sec_page_table_pages`
 - `nr_iommu_pages`
 - `nr_swapcached`
-- `pgpromote_success`
-- `pgpromote_candidate`
-- `pgdemote_kswapd`
-- `pgdemote_direct`
-- `pgdemote_khugepaged`
-- `pgdemote_proactive`
+- `pgpromote_success` (counter)
+- `pgpromote_candidate` (counter)
+- `pgdemote_kswapd` (counter)
+- `pgdemote_direct` (counter)
+- `pgdemote_khugepaged` (counter)
+- `pgdemote_proactive` (counter)
 - `nr_hugetlb`
 - `nr_balloon_pages`
 - `nr_dirty_threshold`
 - `nr_dirty_background_threshold`
 - `nr_memmap_pages`
 - `nr_memmap_boot_pages`
-- `pgpgin`
-- `pgpgout`
-- `pswpin`
-- `pswpout`
-- `pgalloc_dma`
-- `pgalloc_dma32`
-- `pgalloc_normal`
-- `pgalloc_movable`
-- `pgalloc_device`
-- `allocstall_dma`
-- `allocstall_dma32`
-- `allocstall_normal`
-- `allocstall_movable`
-- `allocstall_device`
-- `pgskip_dma`
-- `pgskip_dma32`
-- `pgskip_normal`
-- `pgskip_movable`
-- `pgskip_device`
-- `pgfree`
-- `pgactivate`
-- `pgdeactivate`
-- `pglazyfree`
-- `pgfault`
-- `pgmajfault`
-- `pglazyfreed`
-- `pgrefill`
-- `pgreuse`
-- `pgsteal_kswapd`
-- `pgsteal_direct`
-- `pgsteal_khugepaged`
-- `pgsteal_proactive`
-- `pgscan_kswapd`
-- `pgscan_direct`
-- `pgscan_khugepaged`
-- `pgscan_proactive`
-- `pgscan_direct_throttle`
-- `pgscan_anon`
-- `pgscan_file`
-- `pgsteal_anon`
-- `pgsteal_file`
-- `zone_reclaim_success`
-- `zone_reclaim_failed`
-- `pginodesteal`
-- `slabs_scanned`
-- `kswapd_inodesteal`
-- `kswapd_low_wmark_hit_quickly`
-- `kswapd_high_wmark_hit_quickly`
-- `pageoutrun`
-- `pgrotated`
-- `drop_pagecache`
-- `drop_slab`
-- `oom_kill`
-- `numa_pte_updates`
-- `numa_huge_pte_updates`
-- `numa_hint_faults`
-- `numa_hint_faults_local`
-- `numa_pages_migrated`
-- `pgmigrate_success`
-- `pgmigrate_fail`
-- `thp_migration_success`
-- `thp_migration_fail`
-- `thp_migration_split`
-- `compact_migrate_scanned`
-- `compact_free_scanned`
-- `compact_isolated`
-- `compact_stall`
-- `compact_fail`
-- `compact_success`
-- `compact_daemon_wake`
-- `compact_daemon_migrate_scanned`
-- `compact_daemon_free_scanned`
-- `htlb_buddy_alloc_success`
-- `htlb_buddy_alloc_fail`
-- `unevictable_pgs_culled`
-- `unevictable_pgs_scanned`
-- `unevictable_pgs_rescued`
-- `unevictable_pgs_mlocked`
-- `unevictable_pgs_munlocked`
-- `unevictable_pgs_cleared`
-- `unevictable_pgs_stranded`
-- `thp_fault_alloc`
-- `thp_fault_fallback`
-- `thp_fault_fallback_charge`
-- `thp_collapse_alloc`
-- `thp_collapse_alloc_failed`
-- `thp_file_alloc`
-- `thp_file_fallback`
-- `thp_file_fallback_charge`
-- `thp_file_mapped`
-- `thp_split_page`
-- `thp_split_page_failed`
-- `thp_deferred_split_page`
-- `thp_underused_split_page`
-- `thp_split_pmd`
-- `thp_scan_exceed_none_pte`
-- `thp_scan_exceed_swap_pte`
-- `thp_scan_exceed_share_pte`
-- `thp_split_pud`
-- `thp_zero_page_alloc`
-- `thp_zero_page_alloc_failed`
-- `thp_swpout`
-- `thp_swpout_fallback`
-- `balloon_inflate`
-- `balloon_deflate`
-- `balloon_migrate`
-- `swap_ra`
-- `swap_ra_hit`
-- `swpin_zero`
-- `swpout_zero`
-- `ksm_swpin_copy`
-- `cow_ksm`
-- `zswpin`
-- `zswpout`
-- `zswpwb`
-- `direct_map_level2_splits`
-- `direct_map_level3_splits`
-- `direct_map_level2_collapses`
-- `direct_map_level3_collapses`
+- `pgpgin` (KiB counter)
+- `pgpgout` (KiB counter)
+- `pswpin` (counter)
+- `pswpout` (counter)
+- `pgalloc_dma` (counter)
+- `pgalloc_dma32` (counter)
+- `pgalloc_normal` (counter)
+- `pgalloc_movable` (counter)
+- `pgalloc_device` (counter)
+- `allocstall_dma` (counter)
+- `allocstall_dma32` (counter)
+- `allocstall_normal` (counter)
+- `allocstall_movable` (counter)
+- `allocstall_device` (counter)
+- `pgskip_dma` (counter)
+- `pgskip_dma32` (counter)
+- `pgskip_normal` (counter)
+- `pgskip_movable` (counter)
+- `pgskip_device` (counter)
+- `pgfree` (counter)
+- `pgactivate` (counter)
+- `pgdeactivate` (counter)
+- `pglazyfree` (counter)
+- `pgfault` (counter)
+- `pgmajfault` (counter)
+- `pglazyfreed` (counter)
+- `pgrefill` (counter)
+- `pgreuse` (counter)
+- `pgsteal_kswapd` (counter)
+- `pgsteal_direct` (counter)
+- `pgsteal_khugepaged` (counter)
+- `pgsteal_proactive` (counter)
+- `pgscan_kswapd` (counter)
+- `pgscan_direct` (counter)
+- `pgscan_khugepaged` (counter)
+- `pgscan_proactive` (counter)
+- `pgscan_direct_throttle` (counter)
+- `pgscan_anon` (counter)
+- `pgscan_file` (counter)
+- `pgsteal_anon` (counter)
+- `pgsteal_file` (counter)
+- `zone_reclaim_success` (counter)
+- `zone_reclaim_failed` (counter)
+- `pginodesteal` (counter)
+- `slabs_scanned` (counter)
+- `kswapd_inodesteal` (counter)
+- `kswapd_low_wmark_hit_quickly` (counter)
+- `kswapd_high_wmark_hit_quickly` (counter)
+- `pageoutrun` (counter)
+- `pgrotated` (counter)
+- `drop_pagecache` (counter)
+- `drop_slab` (counter)
+- `oom_kill` (counter)
+- `numa_pte_updates` (counter)
+- `numa_huge_pte_updates` (counter)
+- `numa_hint_faults` (counter)
+- `numa_hint_faults_local` (counter)
+- `numa_pages_migrated` (counter)
+- `pgmigrate_success` (counter)
+- `pgmigrate_fail` (counter)
+- `thp_migration_success` (counter)
+- `thp_migration_fail` (counter)
+- `thp_migration_split` (counter)
+- `compact_migrate_scanned` (counter)
+- `compact_free_scanned` (counter)
+- `compact_isolated` (counter)
+- `compact_stall` (counter)
+- `compact_fail` (counter)
+- `compact_success` (counter)
+- `compact_daemon_wake` (counter)
+- `compact_daemon_migrate_scanned` (counter)
+- `compact_daemon_free_scanned` (counter)
+- `htlb_buddy_alloc_success` (counter)
+- `htlb_buddy_alloc_fail` (counter)
+- `unevictable_pgs_culled` (counter)
+- `unevictable_pgs_scanned` (counter)
+- `unevictable_pgs_rescued` (counter)
+- `unevictable_pgs_mlocked` (counter)
+- `unevictable_pgs_munlocked` (counter)
+- `unevictable_pgs_cleared` (counter)
+- `unevictable_pgs_stranded` (counter)
+- `thp_fault_alloc` (counter)
+- `thp_fault_fallback` (counter)
+- `thp_fault_fallback_charge` (counter)
+- `thp_collapse_alloc` (counter)
+- `thp_collapse_alloc_failed` (counter)
+- `thp_file_alloc` (counter)
+- `thp_file_fallback` (counter)
+- `thp_file_fallback_charge` (counter)
+- `thp_file_mapped` (counter)
+- `thp_split_page` (counter)
+- `thp_split_page_failed` (counter)
+- `thp_deferred_split_page` (counter)
+- `thp_underused_split_page` (counter)
+- `thp_split_pmd` (counter)
+- `thp_scan_exceed_none_pte` (counter)
+- `thp_scan_exceed_swap_pte` (counter)
+- `thp_scan_exceed_share_pte` (counter)
+- `thp_split_pud` (counter)
+- `thp_zero_page_alloc` (counter)
+- `thp_zero_page_alloc_failed` (counter)
+- `thp_swpout` (counter)
+- `thp_swpout_fallback` (counter)
+- `balloon_inflate` (counter)
+- `balloon_deflate` (counter)
+- `balloon_migrate` (counter)
+- `swap_ra` (counter)
+- `swap_ra_hit` (counter)
+- `swpin_zero` (counter)
+- `swpout_zero` (counter)
+- `ksm_swpin_copy` (counter)
+- `cow_ksm` (counter)
+- `zswpin` (counter)
+- `zswpout` (counter)
+- `zswpwb` (counter)
+- `direct_map_level2_splits` (counter)
+- `direct_map_level3_splits` (counter)
+- `direct_map_level2_collapses` (counter)
+- `direct_map_level3_collapses` (counter)
 - `nr_unstable`
 
 `diskstats` field values include:
 
-- `reads`
-- `reads_merged`
-- `sectors_read`
-- `time_reading_ms`
-- `writes`
-- `writes_merged`
-- `sectors_written`
-- `time_writing_ms`
+- `reads` (counter)
+- `reads_merged` (counter)
+- `sectors_read` (512-byte sector counter)
+- `time_reading_ms` (counter)
+- `writes` (counter)
+- `writes_merged` (counter)
+- `sectors_written` (512-byte sector counter)
+- `time_writing_ms` (counter)
 - `in_progress`
-- `time_in_progress_ms`
-- `weighted_time_in_progress_ms`
-- `discards`
-- `discards_merged`
-- `sectors_discarded`
-- `time_discarding_ms`
-- `flushes`
-- `time_flushing_ms`
+- `time_in_progress_ms` (counter)
+- `weighted_time_in_progress_ms` (counter)
+- `discards` (counter)
+- `discards_merged` (counter)
+- `sectors_discarded` (512-byte sector counter)
+- `time_discarding_ms` (counter)
+- `flushes` (counter)
+- `time_flushing_ms` (counter)
 
 `netdev` field values include:
 
-- `recv_bytes`
-- `recv_packets`
-- `recv_errs`
-- `recv_drop`
-- `recv_fifo`
-- `recv_frame`
-- `recv_compressed`
-- `recv_multicast`
-- `sent_bytes`
-- `sent_packets`
-- `sent_errs`
-- `sent_drop`
-- `sent_fifo`
-- `sent_colls`
-- `sent_carrier`
-- `sent_compressed`
+- `recv_bytes` (byte counter)
+- `recv_packets` (counter)
+- `recv_errs` (counter)
+- `recv_drop` (counter)
+- `recv_fifo` (counter)
+- `recv_frame` (counter)
+- `recv_compressed` (counter)
+- `recv_multicast` (counter)
+- `sent_bytes` (byte counter)
+- `sent_packets` (counter)
+- `sent_errs` (counter)
+- `sent_drop` (counter)
+- `sent_fifo` (counter)
+- `sent_colls` (counter)
+- `sent_carrier` (counter)
+- `sent_compressed` (counter)
 
 ### tcp_sockets labels: `state`
 
@@ -1436,83 +1436,83 @@ The `cpu` label is dynamic: `total`, `cpu0`, `cpu1`, etc.
 
 - `ip_forwarding`
 - `ip_default_ttl`
-- `ip_in_receives`
-- `ip_in_hdr_errors`
-- `ip_in_addr_errors`
-- `ip_forw_datagrams`
-- `ip_in_unknown_protos`
-- `ip_in_discards`
-- `ip_in_delivers`
-- `ip_out_requests`
-- `ip_out_discards`
-- `ip_out_no_routes`
+- `ip_in_receives` (counter)
+- `ip_in_hdr_errors` (counter)
+- `ip_in_addr_errors` (counter)
+- `ip_forw_datagrams` (counter)
+- `ip_in_unknown_protos` (counter)
+- `ip_in_discards` (counter)
+- `ip_in_delivers` (counter)
+- `ip_out_requests` (counter)
+- `ip_out_discards` (counter)
+- `ip_out_no_routes` (counter)
 - `ip_reasm_timeout`
-- `ip_reasm_reqds`
-- `ip_reasm_oks`
-- `ip_reasm_fails`
-- `ip_frag_oks`
-- `ip_frag_fails`
-- `ip_frag_creates`
-- `icmp_in_msgs`
-- `icmp_in_errors`
-- `icmp_in_csum_errors`
-- `icmp_in_dest_unreachs`
-- `icmp_in_time_excds`
-- `icmp_in_parm_probs`
-- `icmp_in_src_quenchs`
-- `icmp_in_redirects`
-- `icmp_in_echos`
-- `icmp_in_echo_reps`
-- `icmp_in_timestamps`
-- `icmp_in_timestamp_reps`
-- `icmp_in_addr_masks`
-- `icmp_in_addr_mask_reps`
-- `icmp_out_msgs`
-- `icmp_out_errors`
-- `icmp_out_dest_unreachs`
-- `icmp_out_time_excds`
-- `icmp_out_parm_probs`
-- `icmp_out_src_quenchs`
-- `icmp_out_redirects`
-- `icmp_out_echos`
-- `icmp_out_echo_reps`
-- `icmp_out_timestamps`
-- `icmp_out_timestamp_reps`
-- `icmp_out_addr_masks`
-- `icmp_out_addr_mask_reps`
+- `ip_reasm_reqds` (counter)
+- `ip_reasm_oks` (counter)
+- `ip_reasm_fails` (counter)
+- `ip_frag_oks` (counter)
+- `ip_frag_fails` (counter)
+- `ip_frag_creates` (counter)
+- `icmp_in_msgs` (counter)
+- `icmp_in_errors` (counter)
+- `icmp_in_csum_errors` (counter)
+- `icmp_in_dest_unreachs` (counter)
+- `icmp_in_time_excds` (counter)
+- `icmp_in_parm_probs` (counter)
+- `icmp_in_src_quenchs` (counter)
+- `icmp_in_redirects` (counter)
+- `icmp_in_echos` (counter)
+- `icmp_in_echo_reps` (counter)
+- `icmp_in_timestamps` (counter)
+- `icmp_in_timestamp_reps` (counter)
+- `icmp_in_addr_masks` (counter)
+- `icmp_in_addr_mask_reps` (counter)
+- `icmp_out_msgs` (counter)
+- `icmp_out_errors` (counter)
+- `icmp_out_dest_unreachs` (counter)
+- `icmp_out_time_excds` (counter)
+- `icmp_out_parm_probs` (counter)
+- `icmp_out_src_quenchs` (counter)
+- `icmp_out_redirects` (counter)
+- `icmp_out_echos` (counter)
+- `icmp_out_echo_reps` (counter)
+- `icmp_out_timestamps` (counter)
+- `icmp_out_timestamp_reps` (counter)
+- `icmp_out_addr_masks` (counter)
+- `icmp_out_addr_mask_reps` (counter)
 - `tcp_rto_algorithm`
 - `tcp_rto_min`
 - `tcp_rto_max`
 - `tcp_max_conn`
-- `tcp_active_opens`
-- `tcp_passive_opens`
-- `tcp_attempt_fails`
-- `tcp_estab_resets`
+- `tcp_active_opens` (counter)
+- `tcp_passive_opens` (counter)
+- `tcp_attempt_fails` (counter)
+- `tcp_estab_resets` (counter)
 - `tcp_curr_estab`
-- `tcp_in_segs`
-- `tcp_out_segs`
-- `tcp_retrans_segs`
-- `tcp_in_errs`
-- `tcp_out_rsts`
-- `tcp_in_csum_errors`
-- `udp_in_datagrams`
-- `udp_no_ports`
-- `udp_in_errors`
-- `udp_out_datagrams`
-- `udp_rcvbuf_errors`
-- `udp_sndbuf_errors`
-- `udp_in_csum_errors`
-- `udp_ignored_multi`
-- `udp_lite_in_datagrams`
-- `udp_lite_no_ports`
-- `udp_lite_in_errors`
-- `udp_lite_out_datagrams`
-- `udp_lite_rcvbuf_errors`
-- `udp_lite_sndbuf_errors`
-- `udp_lite_in_csum_errors`
-- `udp_lite_ignored_multi`
+- `tcp_in_segs` (counter)
+- `tcp_out_segs` (counter)
+- `tcp_retrans_segs` (counter)
+- `tcp_in_errs` (counter)
+- `tcp_out_rsts` (counter)
+- `tcp_in_csum_errors` (counter)
+- `udp_in_datagrams` (counter)
+- `udp_no_ports` (counter)
+- `udp_in_errors` (counter)
+- `udp_out_datagrams` (counter)
+- `udp_rcvbuf_errors` (counter)
+- `udp_sndbuf_errors` (counter)
+- `udp_in_csum_errors` (counter)
+- `udp_ignored_multi` (counter)
+- `udp_lite_in_datagrams` (counter)
+- `udp_lite_no_ports` (counter)
+- `udp_lite_in_errors` (counter)
+- `udp_lite_out_datagrams` (counter)
+- `udp_lite_rcvbuf_errors` (counter)
+- `udp_lite_sndbuf_errors` (counter)
+- `udp_lite_in_csum_errors` (counter)
+- `udp_lite_ignored_multi` (counter)
 
-`netstat` field values (`field`) are generated directly from `/proc/net/netstat` by section + header key using the exporter's CamelCase-to-snake-case normalization. The machine-readable schema refreshes the exact host-visible field catalog with `--with-runtime-fields`.
+`netstat` field values (`field`) are generated directly from `/proc/net/netstat` by section + header key using the exporter's CamelCase-to-snake-case normalization. The machine-readable schema refreshes the exact host-visible field catalog with `--with-runtime-fields`. The annotated static catalog below follows Linux 6.18 net/ipv4/proc.c and net/mptcp/mib.c; current connection counts such as MPCurrEstab and unclassified future fields remain raw.
 
 Common section prefixes include:
 
@@ -1520,31 +1520,264 @@ Common section prefixes include:
 - `ip_ext_*`
 - `mp_tcp_ext_*`
 
+`netstat` field values include:
+
+- `tcp_ext_syncookies_sent` (counter)
+- `tcp_ext_syncookies_recv` (counter)
+- `tcp_ext_syncookies_failed` (counter)
+- `tcp_ext_embryonic_rsts` (counter)
+- `tcp_ext_prune_called` (counter)
+- `tcp_ext_rcv_pruned` (counter)
+- `tcp_ext_ofo_pruned` (counter)
+- `tcp_ext_out_of_window_icmps` (counter)
+- `tcp_ext_lock_dropped_icmps` (counter)
+- `tcp_ext_arp_filter` (counter)
+- `tcp_ext_tw` (counter)
+- `tcp_ext_tw_recycled` (counter)
+- `tcp_ext_tw_killed` (counter)
+- `tcp_ext_paws_active` (counter)
+- `tcp_ext_paws_estab` (counter)
+- `tcp_ext_beyond_window` (counter)
+- `tcp_ext_ts_ecr_rejected` (counter)
+- `tcp_ext_paws_old_ack` (counter)
+- `tcp_ext_paws_timewait` (counter)
+- `tcp_ext_delayed_ac_ks` (counter)
+- `tcp_ext_delayed_ack_locked` (counter)
+- `tcp_ext_delayed_ack_lost` (counter)
+- `tcp_ext_listen_overflows` (counter)
+- `tcp_ext_listen_drops` (counter)
+- `tcp_ext_tcphp_hits` (counter)
+- `tcp_ext_tcp_pure_acks` (counter)
+- `tcp_ext_tcphp_acks` (counter)
+- `tcp_ext_tcp_reno_recovery` (counter)
+- `tcp_ext_tcp_sack_recovery` (counter)
+- `tcp_ext_tcpsack_reneging` (counter)
+- `tcp_ext_tcpsack_reorder` (counter)
+- `tcp_ext_tcp_reno_reorder` (counter)
+- `tcp_ext_tcpts_reorder` (counter)
+- `tcp_ext_tcp_full_undo` (counter)
+- `tcp_ext_tcp_partial_undo` (counter)
+- `tcp_ext_tcpdsack_undo` (counter)
+- `tcp_ext_tcp_loss_undo` (counter)
+- `tcp_ext_tcp_lost_retransmit` (counter)
+- `tcp_ext_tcp_reno_failures` (counter)
+- `tcp_ext_tcp_sack_failures` (counter)
+- `tcp_ext_tcp_loss_failures` (counter)
+- `tcp_ext_tcp_fast_retrans` (counter)
+- `tcp_ext_tcp_slow_start_retrans` (counter)
+- `tcp_ext_tcp_timeouts` (counter)
+- `tcp_ext_tcp_loss_probes` (counter)
+- `tcp_ext_tcp_loss_probe_recovery` (counter)
+- `tcp_ext_tcp_reno_recovery_fail` (counter)
+- `tcp_ext_tcp_sack_recovery_fail` (counter)
+- `tcp_ext_tcp_rcv_collapsed` (counter)
+- `tcp_ext_tcp_backlog_coalesce` (counter)
+- `tcp_ext_tcpdsack_old_sent` (counter)
+- `tcp_ext_tcpdsack_ofo_sent` (counter)
+- `tcp_ext_tcpdsack_recv` (counter)
+- `tcp_ext_tcpdsack_ofo_recv` (counter)
+- `tcp_ext_tcp_abort_on_data` (counter)
+- `tcp_ext_tcp_abort_on_close` (counter)
+- `tcp_ext_tcp_abort_on_memory` (counter)
+- `tcp_ext_tcp_abort_on_timeout` (counter)
+- `tcp_ext_tcp_abort_on_linger` (counter)
+- `tcp_ext_tcp_abort_failed` (counter)
+- `tcp_ext_tcp_memory_pressures` (counter)
+- `tcp_ext_tcp_memory_pressures_chrono` (counter)
+- `tcp_ext_tcpsack_discard` (counter)
+- `tcp_ext_tcpdsack_ignored_old` (counter)
+- `tcp_ext_tcpdsack_ignored_no_undo` (counter)
+- `tcp_ext_tcp_spurious_rt_os` (counter)
+- `tcp_ext_tcpmd_5_not_found` (counter)
+- `tcp_ext_tcpmd_5_unexpected` (counter)
+- `tcp_ext_tcpmd_5_failure` (counter)
+- `tcp_ext_tcp_sack_shifted` (counter)
+- `tcp_ext_tcp_sack_merged` (counter)
+- `tcp_ext_tcp_sack_shift_fallback` (counter)
+- `tcp_ext_tcp_backlog_drop` (counter)
+- `tcp_ext_pf_memalloc_drop` (counter)
+- `tcp_ext_tcp_min_ttl_drop` (counter)
+- `tcp_ext_tcp_defer_accept_drop` (counter)
+- `tcp_ext_ip_reverse_path_filter` (counter)
+- `tcp_ext_tcp_time_wait_overflow` (counter)
+- `tcp_ext_tcp_req_q_full_do_cookies` (counter)
+- `tcp_ext_tcp_req_q_full_drop` (counter)
+- `tcp_ext_tcp_retrans_fail` (counter)
+- `tcp_ext_tcp_rcv_coalesce` (counter)
+- `tcp_ext_tcpofo_queue` (counter)
+- `tcp_ext_tcpofo_drop` (counter)
+- `tcp_ext_tcpofo_merge` (counter)
+- `tcp_ext_tcp_challenge_ack` (counter)
+- `tcp_ext_tcpsyn_challenge` (counter)
+- `tcp_ext_tcp_fast_open_active` (counter)
+- `tcp_ext_tcp_fast_open_active_fail` (counter)
+- `tcp_ext_tcp_fast_open_passive` (counter)
+- `tcp_ext_tcp_fast_open_passive_fail` (counter)
+- `tcp_ext_tcp_fast_open_listen_overflow` (counter)
+- `tcp_ext_tcp_fast_open_cookie_reqd` (counter)
+- `tcp_ext_tcp_fast_open_blackhole` (counter)
+- `tcp_ext_tcp_spurious_rtx_host_queues` (counter)
+- `tcp_ext_busy_poll_rx_packets` (counter)
+- `tcp_ext_tcp_auto_corking` (counter)
+- `tcp_ext_tcp_from_zero_window_adv` (counter)
+- `tcp_ext_tcp_to_zero_window_adv` (counter)
+- `tcp_ext_tcp_want_zero_window_adv` (counter)
+- `tcp_ext_tcp_syn_retrans` (counter)
+- `tcp_ext_tcp_orig_data_sent` (counter)
+- `tcp_ext_tcp_hystart_train_detect` (counter)
+- `tcp_ext_tcp_hystart_train_cwnd` (counter)
+- `tcp_ext_tcp_hystart_delay_detect` (counter)
+- `tcp_ext_tcp_hystart_delay_cwnd` (counter)
+- `tcp_ext_tcpack_skipped_syn_recv` (counter)
+- `tcp_ext_tcpack_skipped_paws` (counter)
+- `tcp_ext_tcpack_skipped_seq` (counter)
+- `tcp_ext_tcpack_skipped_fin_wait_2` (counter)
+- `tcp_ext_tcpack_skipped_time_wait` (counter)
+- `tcp_ext_tcpack_skipped_challenge` (counter)
+- `tcp_ext_tcp_win_probe` (counter)
+- `tcp_ext_tcp_keep_alive` (counter)
+- `tcp_ext_tcpmtup_fail` (counter)
+- `tcp_ext_tcpmtup_success` (counter)
+- `tcp_ext_tcp_delivered` (counter)
+- `tcp_ext_tcp_delivered_ce` (counter)
+- `tcp_ext_tcp_ack_compressed` (counter)
+- `tcp_ext_tcp_zero_window_drop` (counter)
+- `tcp_ext_tcp_rcv_q_drop` (counter)
+- `tcp_ext_tcp_wqueue_too_big` (counter)
+- `tcp_ext_tcp_fast_open_passive_alt_key` (counter)
+- `tcp_ext_tcp_timeout_rehash` (counter)
+- `tcp_ext_tcp_duplicate_data_rehash` (counter)
+- `tcp_ext_tcpdsack_recv_segs` (counter)
+- `tcp_ext_tcpdsack_ignored_dubious` (counter)
+- `tcp_ext_tcp_migrate_req_success` (counter)
+- `tcp_ext_tcp_migrate_req_failure` (counter)
+- `tcp_ext_tcpplb_rehash` (counter)
+- `tcp_ext_tcpao_required` (counter)
+- `tcp_ext_tcpao_bad` (counter)
+- `tcp_ext_tcpao_key_not_found` (counter)
+- `tcp_ext_tcpao_good` (counter)
+- `tcp_ext_tcpao_dropped_icmps` (counter)
+- `ip_ext_in_no_routes` (counter)
+- `ip_ext_in_truncated_pkts` (counter)
+- `ip_ext_in_mcast_pkts` (counter)
+- `ip_ext_out_mcast_pkts` (counter)
+- `ip_ext_in_bcast_pkts` (counter)
+- `ip_ext_out_bcast_pkts` (counter)
+- `ip_ext_in_octets` (byte counter)
+- `ip_ext_out_octets` (byte counter)
+- `ip_ext_in_mcast_octets` (byte counter)
+- `ip_ext_out_mcast_octets` (byte counter)
+- `ip_ext_in_bcast_octets` (byte counter)
+- `ip_ext_out_bcast_octets` (byte counter)
+- `ip_ext_in_csum_errors` (counter)
+- `ip_ext_in_no_ect_pkts` (counter)
+- `ip_ext_in_ect_1_pkts` (counter)
+- `ip_ext_in_ect_0_pkts` (counter)
+- `ip_ext_in_ce_pkts` (counter)
+- `ip_ext_reasm_overlaps` (counter)
+- `mp_tcp_ext_mp_capable_synrx` (counter)
+- `mp_tcp_ext_mp_capable_syntx` (counter)
+- `mp_tcp_ext_mp_capable_synackrx` (counter)
+- `mp_tcp_ext_mp_capable_ackrx` (counter)
+- `mp_tcp_ext_mp_capable_fallback_ack` (counter)
+- `mp_tcp_ext_mp_capable_fallback_synack` (counter)
+- `mp_tcp_ext_mp_capable_syntx_drop` (counter)
+- `mp_tcp_ext_mp_capable_syntx_disabled` (counter)
+- `mp_tcp_ext_mp_capable_endp_attempt` (counter)
+- `mp_tcp_ext_mp_fallback_token_init` (counter)
+- `mp_tcp_ext_mptcp_retrans` (counter)
+- `mp_tcp_ext_mp_join_no_token_found` (counter)
+- `mp_tcp_ext_mp_join_syn_rx` (counter)
+- `mp_tcp_ext_mp_join_syn_backup_rx` (counter)
+- `mp_tcp_ext_mp_join_syn_ack_rx` (counter)
+- `mp_tcp_ext_mp_join_syn_ack_backup_rx` (counter)
+- `mp_tcp_ext_mp_join_syn_ack_h_mac_failure` (counter)
+- `mp_tcp_ext_mp_join_ack_rx` (counter)
+- `mp_tcp_ext_mp_join_ack_h_mac_failure` (counter)
+- `mp_tcp_ext_mp_join_rejected` (counter)
+- `mp_tcp_ext_mp_join_syn_tx` (counter)
+- `mp_tcp_ext_mp_join_syn_tx_creat_sk_err` (counter)
+- `mp_tcp_ext_mp_join_syn_tx_bind_err` (counter)
+- `mp_tcp_ext_mp_join_syn_tx_connect_err` (counter)
+- `mp_tcp_ext_dss_not_matching` (counter)
+- `mp_tcp_ext_dss_corruption_fallback` (counter)
+- `mp_tcp_ext_dss_corruption_reset` (counter)
+- `mp_tcp_ext_infinite_map_tx` (counter)
+- `mp_tcp_ext_infinite_map_rx` (counter)
+- `mp_tcp_ext_dss_no_match_tcp` (counter)
+- `mp_tcp_ext_data_csum_err` (counter)
+- `mp_tcp_ext_ofo_queue_tail` (counter)
+- `mp_tcp_ext_ofo_queue` (counter)
+- `mp_tcp_ext_ofo_merge` (counter)
+- `mp_tcp_ext_no_dss_in_window` (counter)
+- `mp_tcp_ext_duplicate_data` (counter)
+- `mp_tcp_ext_add_addr` (counter)
+- `mp_tcp_ext_add_addr_tx` (counter)
+- `mp_tcp_ext_add_addr_tx_drop` (counter)
+- `mp_tcp_ext_echo_add` (counter)
+- `mp_tcp_ext_echo_add_tx` (counter)
+- `mp_tcp_ext_echo_add_tx_drop` (counter)
+- `mp_tcp_ext_port_add` (counter)
+- `mp_tcp_ext_add_addr_drop` (counter)
+- `mp_tcp_ext_mp_join_port_syn_rx` (counter)
+- `mp_tcp_ext_mp_join_port_syn_ack_rx` (counter)
+- `mp_tcp_ext_mp_join_port_ack_rx` (counter)
+- `mp_tcp_ext_mismatch_port_syn_rx` (counter)
+- `mp_tcp_ext_mismatch_port_ack_rx` (counter)
+- `mp_tcp_ext_rm_addr` (counter)
+- `mp_tcp_ext_rm_addr_drop` (counter)
+- `mp_tcp_ext_rm_addr_tx` (counter)
+- `mp_tcp_ext_rm_addr_tx_drop` (counter)
+- `mp_tcp_ext_rm_subflow` (counter)
+- `mp_tcp_ext_mp_prio_tx` (counter)
+- `mp_tcp_ext_mp_prio_rx` (counter)
+- `mp_tcp_ext_mp_fail_tx` (counter)
+- `mp_tcp_ext_mp_fail_rx` (counter)
+- `mp_tcp_ext_mp_fastclose_tx` (counter)
+- `mp_tcp_ext_mp_fastclose_rx` (counter)
+- `mp_tcp_ext_mp_rst_tx` (counter)
+- `mp_tcp_ext_mp_rst_rx` (counter)
+- `mp_tcp_ext_rcv_pruned` (counter)
+- `mp_tcp_ext_subflow_stale` (counter)
+- `mp_tcp_ext_subflow_recover` (counter)
+- `mp_tcp_ext_snd_wnd_shared` (counter)
+- `mp_tcp_ext_rcv_wnd_shared` (counter)
+- `mp_tcp_ext_rcv_wnd_conflict_update` (counter)
+- `mp_tcp_ext_rcv_wnd_conflict` (counter)
+- `mp_tcp_ext_mp_curr_estab`
+- `mp_tcp_ext_blackhole` (counter)
+- `mp_tcp_ext_mp_capable_data_fallback` (counter)
+- `mp_tcp_ext_md_5_sig_fallback` (counter)
+- `mp_tcp_ext_dss_fallback` (counter)
+- `mp_tcp_ext_simult_connect_fallback` (counter)
+- `mp_tcp_ext_fallback_failed` (counter)
+- `mp_tcp_ext_win_probe` (counter)
+
 ### Conntrack
 
 `conntrack` label values (`field`):
 
-- `found`
-- `invalid`
-- `insert`
-- `insert_failed`
-- `drop`
-- `early_drop`
-- `error`
-- `search_restart`
-- `clash_resolve`
-- `chain_toolong`
+- `found` (counter)
+- `invalid` (counter)
+- `insert` (counter)
+- `insert_failed` (counter)
+- `drop` (counter)
+- `early_drop` (counter)
+- `error` (counter)
+- `search_restart` (counter)
+- `clash_resolve` (counter)
+- `chain_toolong` (counter)
 
 ### softnet
 
 `softnet` label values (`field`):
 
 - `softnet_cpu_index`
-- `softnet_processed_counter`
-- `softnet_dropped_counter`
-- `softnet_time_squeeze_counter`
-- `softnet_received_rps_counter`
-- `softnet_flow_limit_count_counter`
+- `softnet_processed_counter` (counter)
+- `softnet_dropped_counter` (counter)
+- `softnet_time_squeeze_counter` (counter)
+- `softnet_received_rps_counter` (counter)
+- `softnet_flow_limit_count_counter` (counter)
 - `softnet_backlog_len_total`
 - `softnet_input_qlen`
 - `softnet_process_qlen`
