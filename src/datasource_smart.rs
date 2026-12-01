@@ -469,11 +469,8 @@ mod tests {
 
     #[test]
     fn smartctl_health_bits_preserve_data_but_collection_bits_are_reported() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("test directory");
-        let binary = dir.path().join("smartctl");
         let settings = SmartSettings {
-            binary: binary.to_str().expect("UTF-8 path").to_owned(),
+            binary: "/bin/sh".to_owned(),
             timeout: Duration::from_secs(1),
         };
         for (code, incomplete, unavailable) in [
@@ -484,17 +481,14 @@ mod tests {
             (128, false, false),
             (132, true, false),
         ] {
-            std::fs::write(&binary, format!("#!/bin/sh\nprintf '{{}}'\nexit {code}\n"))
-                .expect("write fixture");
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-                .expect("executable fixture");
-            let output = run_smartctl(&settings, &[], "test smartctl").expect("JSON output");
+            let script = format!("printf '{{}}'; exit {code}");
+            let output =
+                run_smartctl(&settings, &["-c", &script], "test smartctl").expect("JSON output");
             assert_eq!(output.text, "{}");
             assert_eq!(output.incomplete, incomplete);
             assert_eq!(output.device_unavailable, unavailable);
         }
-        std::fs::write(&binary, "#!/bin/sh\nexit 1\n").expect("write fixture");
-        assert!(run_smartctl(&settings, &[], "test smartctl").is_err());
+        assert!(run_smartctl(&settings, &["-c", "exit 1"], "test smartctl").is_err());
     }
 
     #[test]
