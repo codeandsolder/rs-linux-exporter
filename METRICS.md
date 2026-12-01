@@ -907,7 +907,7 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 
 ### os_info labels: `build_id`, `id`, `id_like`, `image_id`, `image_version`, `name`, `pretty_name`, `variant`, `variant_id`, `version`, `version_codename`, `version_id`
 
-### os_version labels: `id`, `id_like`, `name`
+### os_version_component labels: `id`, `id_like`, `name`, `component`
 
 ### dmi_info labels: `bios_date`, `bios_release`, `bios_vendor`, `bios_version`, `board_asset_tag`, `board_name`, `board_serial`, `board_vendor`, `board_version`, `chassis_asset_tag`, `chassis_serial`, `chassis_vendor`, `chassis_version`, `product_family`, `product_name`, `product_serial`, `product_sku`, `product_uuid`, `product_version`, `system_vendor`
 
