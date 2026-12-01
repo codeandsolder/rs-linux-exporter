@@ -596,14 +596,15 @@
       ]
     },
     {
-      "name": "os_version",
+      "name": "os_version_component",
       "group": "os",
       "type": "GaugeVec",
-      "description": "Numeric major.minor prefix of `VERSION_ID` when present",
+      "description": "Numeric component of the leading dot-separated operating-system VERSION_ID, indexed from zero",
       "labels": [
         "id",
         "id_like",
-        "name"
+        "name",
+        "component"
       ]
     },
     {
@@ -4903,7 +4904,7 @@
       "name": "os",
       "metrics": [
         "os_info",
-        "os_version",
+        "os_version_component",
         "os_support_end_timestamp_seconds"
       ]
     },

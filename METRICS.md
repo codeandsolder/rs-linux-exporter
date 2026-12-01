@@ -137,7 +137,7 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 | Metric | Type | Description |
 |---|---|---|
 | `os_info` | GaugeVec | Operating-system identity from `/etc/os-release` or `/usr/lib/os-release` |
-| `os_version` | GaugeVec | Numeric major.minor prefix of `VERSION_ID` when present |
+| `os_version_component` | GaugeVec | Numeric component of the leading dot-separated operating-system VERSION_ID, indexed from zero |
 | `os_support_end_timestamp_seconds` | GaugeVec | Operating-system support-end date as a Unix timestamp when present |
 
 ## dmi
