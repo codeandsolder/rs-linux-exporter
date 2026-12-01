@@ -37,7 +37,7 @@ regex = "1"
 rtime-clock = { version = "0.16.0", default-features = false }
 etc-os-release = { version = "0.2.0", features = ["date"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
-lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "f495c58f21070a21c98192419775147f45e0c1cc" }
+lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "831c87c6889d8e3984e049f24dff79991c9abaf5" }
 
 [dev-dependencies]
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
