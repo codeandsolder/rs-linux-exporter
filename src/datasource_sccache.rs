@@ -1,11 +1,13 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
+use crate::metric_support::{
+    CounterKey, CounterSample, RegisterMetricResultExt, apply_counter_samples, prometheus_u64,
+};
 use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, Gauge, GaugeVec};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::Path;
 use std::process::Command;
@@ -28,21 +30,9 @@ enum CounterFamily {
     CacheLevelDurations,
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct CounterKey {
-    family: CounterFamily,
-    labels: Vec<String>,
-}
-
-struct CounterSample {
-    key: CounterKey,
-    value: u64,
-    scale: f64,
-}
-
 #[derive(Default)]
 struct Snapshot {
-    counters: Vec<CounterSample>,
+    counters: Vec<CounterSample<CounterFamily>>,
     version: String,
     cache_size: Option<u64>,
     max_cache_size: Option<u64>,
@@ -196,7 +186,7 @@ struct SccacheMetrics {
     basedirs: Gauge,
     cache_levels: Gauge,
     dist_status: GaugeVec,
-    previous: Mutex<HashMap<CounterKey, u64>>,
+    previous: Mutex<HashMap<CounterKey<CounterFamily>, u64>>,
 }
 
 fn register_counter_vecs() -> (
@@ -424,40 +414,13 @@ impl SccacheMetrics {
         self.basedirs.set(prometheus_u64(snapshot.basedirs));
         self.cache_levels.set(prometheus_u64(snapshot.cache_levels));
 
-        let Ok(mut previous) = self.previous.lock() else {
-            return CollectionReport::error();
-        };
-        let mut seen = HashSet::with_capacity(snapshot.counters.len());
-        for sample in snapshot.counters {
-            let old = previous
-                .insert(sample.key.clone(), sample.value)
-                .unwrap_or(0);
-            let delta = monotonic_delta(old, sample.value);
-            let labels: Vec<&str> = sample.key.labels.iter().map(String::as_str).collect();
-            self.counter_vec(sample.key.family)
-                .with_label_values(&labels)
-                .inc_by(prometheus_u64(delta) * sample.scale);
-            let _first_seen = seen.insert(sample.key);
-        }
-
-        let stale: Vec<_> = previous
-            .keys()
-            .filter(|key| !seen.contains(*key))
-            .cloned()
-            .collect();
-        let mut report = CollectionReport::success();
-        for key in stale {
-            let labels: Vec<&str> = key.labels.iter().map(String::as_str).collect();
-            if let Err(error) = self.counter_vec(key.family).remove_label_values(&labels) {
-                report.record_error();
-                if debug_enabled() {
-                    eprintln!("sccache: failed to remove stale counter labels {labels:?}: {error}");
-                }
-            }
-            let removed = previous.remove(&key);
-            debug_assert!(removed.is_some(), "tracked sccache key must still exist");
-        }
-        report
+        apply_counter_samples(
+            &self.previous,
+            snapshot.counters,
+            |family| self.counter_vec(family),
+            |_| false,
+            "sccache",
+        )
     }
 
     fn apply_dist(&self, snapshot: DistSnapshot) {
@@ -495,14 +458,9 @@ fn push_counter(
     value: u64,
     scale: f64,
 ) {
-    snapshot.counters.push(CounterSample {
-        key: CounterKey {
-            family,
-            labels: labels.iter().map(|label| (*label).to_string()).collect(),
-        },
-        value,
-        scale,
-    });
+    snapshot
+        .counters
+        .push(CounterSample::new(family, labels, value, scale));
 }
 
 fn push_duration(

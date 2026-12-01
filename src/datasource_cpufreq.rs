@@ -69,7 +69,7 @@ fn update_metrics_from_path(metrics: &CpuFreqMetrics, base: &Path) -> Collection
         let cpufreq_dir = entry.path().join("cpufreq");
         match fs::metadata(&cpufreq_dir) {
             Ok(metadata) if metadata.is_dir() => {
-                report.merge(update_cpu(metrics, name, &cpufreq_dir))
+                report.merge(update_cpu(metrics, name, &cpufreq_dir));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             _ => report.record_error(),

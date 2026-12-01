@@ -62,7 +62,7 @@ pub fn scan_entries(
     report
 }
 
-/// Recognize sysfs names such as cpu0 and thermal_zone7 without accepting
+/// Recognize sysfs names such as `cpu0` and `thermal_zone7` without accepting
 /// a bare prefix or arbitrary suffixes.
 pub fn numbered_name(name: &str, prefix: &str) -> bool {
     name.strip_prefix(prefix).is_some_and(|number| {

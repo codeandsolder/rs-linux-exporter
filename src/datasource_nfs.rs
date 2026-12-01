@@ -1,10 +1,11 @@
 use crate::collection::CollectionReport;
-use crate::metric_support::{RegisterMetricResultExt, monotonic_delta, prometheus_u64};
+use crate::metric_support::{
+    CounterKey, CounterSample, RegisterMetricResultExt, apply_counter_samples, prometheus_u64,
+    validate_counter_samples,
+};
 use crate::runtime::debug_enabled;
 use prometheus::{CounterVec, GaugeVec};
 use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::hash::Hash;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
@@ -169,18 +170,6 @@ enum ServerFamily {
     Requests,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct CounterKey<F> {
-    family: F,
-    labels: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CounterSample<F> {
-    key: CounterKey<F>,
-    value: u64,
-}
-
 #[derive(Debug, Default)]
 struct ClientSnapshot {
     counters: Vec<CounterSample<ClientFamily>>,
@@ -199,13 +188,7 @@ fn push_counter<F: Copy>(
     labels: &[&str],
     value: u64,
 ) {
-    counters.push(CounterSample {
-        key: CounterKey {
-            family,
-            labels: labels.iter().map(|label| (*label).to_string()).collect(),
-        },
-        value,
-    });
+    counters.push(CounterSample::new(family, labels, value, 1.0));
 }
 
 fn parse_u64_values(line_number: usize, key: &str, fields: &[&str]) -> Result<Vec<u64>, String> {
@@ -362,19 +345,6 @@ fn parse_client_procedure_line(
     )
 }
 
-fn reject_duplicate_samples<F: Eq + Hash>(samples: &[CounterSample<F>]) -> Result<(), String> {
-    let mut keys = HashSet::with_capacity(samples.len());
-    for sample in samples {
-        if !keys.insert(&sample.key) {
-            return Err(format!(
-                "duplicate NFS counter labels {:?}",
-                sample.key.labels
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn parse_client(contents: &str) -> Result<ClientSnapshot, String> {
     let mut snapshot = ClientSnapshot::default();
     for (line_index, line) in contents.lines().enumerate() {
@@ -407,7 +377,7 @@ fn parse_client(contents: &str) -> Result<ClientSnapshot, String> {
     if snapshot.counters.is_empty() {
         return Err("no recognized NFS client metrics found".to_string());
     }
-    reject_duplicate_samples(&snapshot.counters)?;
+    validate_counter_samples(&snapshot.counters)?;
     Ok(snapshot)
 }
 
@@ -626,7 +596,7 @@ fn parse_server(contents: &str) -> Result<ServerSnapshot, String> {
     if snapshot.counters.is_empty() && snapshot.server_threads.is_none() {
         return Err("no recognized NFS server metrics found".to_string());
     }
-    reject_duplicate_samples(&snapshot.counters)?;
+    validate_counter_samples(&snapshot.counters)?;
     Ok(snapshot)
 }
 
@@ -695,16 +665,23 @@ impl ClientMetrics {
     }
 
     fn apply(&self, snapshot: ClientSnapshot) -> CollectionReport {
-        apply_samples(
+        apply_counter_samples(
             &self.previous,
             snapshot.counters,
             |family| self.counter_vec(family),
+            |_| false,
             "nfs",
         )
     }
 
     fn clear(&self) -> CollectionReport {
-        clear_samples(&self.previous, |family| self.counter_vec(family), "nfs")
+        apply_counter_samples(
+            &self.previous,
+            Vec::new(),
+            |family| self.counter_vec(family),
+            |_| false,
+            "nfs",
+        )
     }
 }
 
@@ -835,10 +812,11 @@ impl ServerMetrics {
                 .with_label_values(&[] as &[&str])
                 .set(prometheus_u64(value));
         }
-        apply_samples(
+        apply_counter_samples(
             &self.previous,
             snapshot.counters,
             |family| self.counter_vec(family),
+            |_| false,
             "nfsd",
         )
     }
@@ -846,87 +824,18 @@ impl ServerMetrics {
     fn clear(&self) -> CollectionReport {
         self.server_threads.reset();
         self.read_ahead_cache_size_blocks.reset();
-        clear_samples(&self.previous, |family| self.counter_vec(family), "nfsd")
+        apply_counter_samples(
+            &self.previous,
+            Vec::new(),
+            |family| self.counter_vec(family),
+            |_| false,
+            "nfsd",
+        )
     }
 }
 
 fn counter_vec(name: &'static str, help: &'static str, labels: &[&str]) -> CounterVec {
     prometheus::register_counter_vec!(name, help, labels).or_exit(name)
-}
-
-fn apply_samples<'a, F>(
-    previous: &Mutex<HashMap<CounterKey<F>, u64>>,
-    samples: Vec<CounterSample<F>>,
-    counter_vec: impl Fn(F) -> &'a CounterVec,
-    source: &str,
-) -> CollectionReport
-where
-    F: Copy + Eq + Hash,
-{
-    let Ok(mut previous) = previous.lock() else {
-        return CollectionReport::error();
-    };
-    let mut seen = HashSet::with_capacity(samples.len());
-    for sample in samples {
-        let old = previous
-            .insert(sample.key.clone(), sample.value)
-            .unwrap_or(0);
-        let labels = sample
-            .key
-            .labels
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        counter_vec(sample.key.family)
-            .with_label_values(&labels)
-            .inc_by(prometheus_u64(monotonic_delta(old, sample.value)));
-        let _first_seen = seen.insert(sample.key);
-    }
-    remove_stale(&mut previous, &seen, counter_vec, source)
-}
-
-fn clear_samples<'a, F>(
-    previous: &Mutex<HashMap<CounterKey<F>, u64>>,
-    counter_vec: impl Fn(F) -> &'a CounterVec,
-    source: &str,
-) -> CollectionReport
-where
-    F: Copy + Eq + Hash,
-{
-    let Ok(mut previous) = previous.lock() else {
-        return CollectionReport::error();
-    };
-    let seen = HashSet::new();
-    remove_stale(&mut previous, &seen, counter_vec, source)
-}
-
-fn remove_stale<'a, F>(
-    previous: &mut HashMap<CounterKey<F>, u64>,
-    seen: &HashSet<CounterKey<F>>,
-    counter_vec: impl Fn(F) -> &'a CounterVec,
-    source: &str,
-) -> CollectionReport
-where
-    F: Copy + Eq + Hash,
-{
-    let stale = previous
-        .keys()
-        .filter(|key| !seen.contains(*key))
-        .cloned()
-        .collect::<Vec<_>>();
-    let mut report = CollectionReport::success();
-    for key in stale {
-        let labels = key.labels.iter().map(String::as_str).collect::<Vec<_>>();
-        if let Err(error) = counter_vec(key.family).remove_label_values(&labels) {
-            report.record_error();
-            if debug_enabled() {
-                eprintln!("{source}: failed to remove stale labels {labels:?}: {error}");
-            }
-        }
-        let removed = previous.remove(&key);
-        debug_assert!(removed.is_some(), "stale NFS key must still exist");
-    }
-    report
 }
 
 static CLIENT_METRICS: OnceLock<ClientMetrics> = OnceLock::new();
@@ -940,48 +849,28 @@ fn server_metrics() -> &'static ServerMetrics {
     SERVER_METRICS.get_or_init(ServerMetrics::new)
 }
 
-fn update_client_from_path(path: &Path) -> CollectionReport {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return client_metrics().clear();
-        }
+fn update_from_path<T>(
+    path: &Path,
+    source: &str,
+    parse: impl FnOnce(&str) -> Result<T, String>,
+    apply: impl FnOnce(T) -> CollectionReport,
+    clear: impl FnOnce() -> CollectionReport,
+) -> CollectionReport {
+    let contents = match crate::sysfs::read_optional_text(path) {
+        Ok(Some(contents)) => contents,
+        Ok(None) => return clear(),
         Err(error) => {
             if debug_enabled() {
-                eprintln!("nfs: failed to read {}: {error}", path.display());
+                eprintln!("{source}: failed to read {}: {error}", path.display());
             }
             return CollectionReport::error();
         }
     };
-    match parse_client(&contents) {
-        Ok(snapshot) => client_metrics().apply(snapshot),
+    match parse(&contents) {
+        Ok(snapshot) => apply(snapshot),
         Err(error) => {
             if debug_enabled() {
-                eprintln!("nfs: failed to parse {}: {error}", path.display());
-            }
-            CollectionReport::error()
-        }
-    }
-}
-
-fn update_server_from_path(path: &Path) -> CollectionReport {
-    let contents = match fs::read_to_string(path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return server_metrics().clear();
-        }
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("nfsd: failed to read {}: {error}", path.display());
-            }
-            return CollectionReport::error();
-        }
-    };
-    match parse_server(&contents) {
-        Ok(snapshot) => server_metrics().apply(snapshot),
-        Err(error) => {
-            if debug_enabled() {
-                eprintln!("nfsd: failed to parse {}: {error}", path.display());
+                eprintln!("{source}: failed to parse {}: {error}", path.display());
             }
             CollectionReport::error()
         }
@@ -989,11 +878,23 @@ fn update_server_from_path(path: &Path) -> CollectionReport {
 }
 
 pub fn update_client_metrics() -> CollectionReport {
-    update_client_from_path(Path::new(NFS_PATH))
+    update_from_path(
+        Path::new(NFS_PATH),
+        "nfs",
+        parse_client,
+        |snapshot| client_metrics().apply(snapshot),
+        || client_metrics().clear(),
+    )
 }
 
 pub fn update_server_metrics() -> CollectionReport {
-    update_server_from_path(Path::new(NFSD_PATH))
+    update_from_path(
+        Path::new(NFSD_PATH),
+        "nfsd",
+        parse_server,
+        |snapshot| server_metrics().apply(snapshot),
+        || server_metrics().clear(),
+    )
 }
 
 #[cfg(test)]
@@ -1143,32 +1044,39 @@ mod tests {
     }
 
     #[test]
-    fn clearing_unavailable_source_removes_stale_series() {
-        let previous = Mutex::new(HashMap::new());
-        let counter = CounterVec::new(
-            prometheus::Opts::new("test_nfs_requests_total", "test"),
-            &["proto", "method"],
-        )
-        .unwrap();
-        let sample = CounterSample {
-            key: CounterKey {
-                family: ClientFamily::Requests,
-                labels: vec!["4".to_string(), "Read".to_string()],
-            },
-            value: 10,
+    fn read_failure_retains_snapshot_but_missing_file_clears() {
+        use std::{cell::Cell, fs};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("nfs");
+        let applied = Cell::new(0);
+        let cleared = Cell::new(0);
+        let update = || {
+            update_from_path(
+                &path,
+                "test-nfs",
+                parse_client,
+                |_| {
+                    applied.set(applied.get() + 1);
+                    CollectionReport::success()
+                },
+                || {
+                    cleared.set(cleared.get() + 1);
+                    CollectionReport::success()
+                },
+            )
         };
-        assert!(apply_samples(&previous, vec![sample], |_| &counter, "test-nfs").is_success());
-        assert_eq!(
-            prometheus::core::Collector::collect(&counter)[0]
-                .get_metric()
-                .len(),
-            1
-        );
-        assert!(clear_samples(&previous, |_| &counter, "test-nfs").is_success());
-        let remaining = prometheus::core::Collector::collect(&counter)
-            .iter()
-            .map(|family| family.get_metric().len())
-            .sum::<usize>();
-        assert_eq!(remaining, 0);
+        fs::write(&path, "rpc 1 2 3\n").unwrap();
+        assert!(update().is_success());
+        fs::write(&path, "invalid").unwrap();
+        assert!(!update().is_success());
+        assert_eq!(applied.get(), 1);
+        assert_eq!(cleared.get(), 0);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(!update().is_success());
+        assert_eq!(cleared.get(), 0);
+        fs::remove_dir(&path).unwrap();
+        assert!(update().is_success());
+        assert_eq!(cleared.get(), 1);
     }
 }

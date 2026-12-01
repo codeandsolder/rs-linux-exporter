@@ -136,13 +136,12 @@ fn update_dimm(
     dimm_name: &str,
 ) -> CollectionReport {
     let mut report = CollectionReport::success();
-    let dimm_label = match read_optional_text(&dimm_path.join("dimm_label")) {
-        Ok(value) => value.unwrap_or_default(),
-        Err(_) => {
+    let dimm_label = read_optional_text(&dimm_path.join("dimm_label"))
+        .unwrap_or_else(|_| {
             report.record_error();
-            String::new()
-        }
-    };
+            None
+        })
+        .unwrap_or_default();
     publish_optional_values(
         dimm_path,
         &[mc_name, dimm_name, dimm_label.trim()],
@@ -198,7 +197,7 @@ fn update_memory_controller(
         let path = entry.path();
         match fs::metadata(&path) {
             Ok(metadata) if metadata.is_dir() => {
-                report.merge(update_dimm(metrics, &path, mc_name, name))
+                report.merge(update_dimm(metrics, &path, mc_name, name));
             }
             _ => report.record_error(),
         }
