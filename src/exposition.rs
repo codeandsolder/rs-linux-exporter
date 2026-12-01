@@ -1,6 +1,7 @@
 use prometheus::TextEncoder;
-use prometheus::proto::{Histogram, MetricFamily, MetricType, Summary};
-use serde_json::Value as JsonValue;
+use prometheus::proto::{Histogram, LabelPair, MetricFamily, MetricType, Summary};
+use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
+use std::borrow::Cow;
 use std::fmt;
 
 #[derive(Debug)]
@@ -27,160 +28,220 @@ impl std::error::Error for RenderError {
     }
 }
 
-fn push_json_sample(
-    samples: &mut Vec<serde_json::Map<String, JsonValue>>,
-    name: &str,
-    labels: &[(String, String)],
-    value: JsonValue,
-) {
-    let mut map = serde_json::Map::new();
-    let _previous_name = map.insert("_name_".to_string(), JsonValue::from(name));
-    for (key, value) in labels {
-        let _previous_label = map.insert(key.clone(), JsonValue::from(value.clone()));
-    }
-    let _previous_value = map.insert("_value_".to_string(), value);
-    samples.push(map);
+/// Serialize one flat JSON sample using borrowed Prometheus labels. The
+/// serializer writes directly into the final output buffer; no intermediate
+/// JSON value tree, copied label strings, or per-row map is required.
+struct JsonSample<'a, V> {
+    name: &'a str,
+    labels: &'a [LabelPair],
+    extra: Option<(&'a str, &'a str)>,
+    value: V,
 }
 
-fn push_json_histogram(
-    samples: &mut Vec<serde_json::Map<String, JsonValue>>,
+impl<V: Serialize> Serialize for JsonSample<'_, V> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut row = serializer.serialize_map(Some(
+            self.labels.len() + 2 + usize::from(self.extra.is_some()),
+        ))?;
+        row.serialize_entry("_name_", self.name)?;
+        for label in self.labels {
+            row.serialize_entry(label.name(), label.value())?;
+        }
+        if let Some((name, value)) = self.extra {
+            row.serialize_entry(name, value)?;
+        }
+        row.serialize_entry("_value_", &self.value)?;
+        row.end()
+    }
+}
+
+fn json_sample<S: SerializeSeq>(
+    samples: &mut S,
     name: &str,
-    base_labels: &[(String, String)],
+    labels: &[LabelPair],
+    extra: Option<(&str, &str)>,
+    value: impl Serialize,
+) -> Result<(), S::Error> {
+    samples.serialize_element(&JsonSample {
+        name,
+        labels,
+        extra,
+        value,
+    })
+}
+
+fn float_label(value: f64) -> Cow<'static, str> {
+    if value == f64::INFINITY {
+        Cow::Borrowed("+Inf")
+    } else if value == f64::NEG_INFINITY {
+        Cow::Borrowed("-Inf")
+    } else if value.is_nan() {
+        Cow::Borrowed("NaN")
+    } else {
+        Cow::Owned(value.to_string())
+    }
+}
+
+fn json_count_sum<S: SerializeSeq>(
+    samples: &mut S,
+    name: &str,
+    labels: &[LabelPair],
+    count: u64,
+    sum: f64,
+) -> Result<(), S::Error> {
+    json_sample(samples, &format!("{name}_sum"), labels, None, sum)?;
+    json_sample(samples, &format!("{name}_count"), labels, None, count)
+}
+
+fn json_histogram<S: SerializeSeq>(
+    samples: &mut S,
+    name: &str,
+    labels: &[LabelPair],
     histogram: &Histogram,
-) {
+) -> Result<(), S::Error> {
     let bucket_name = format!("{name}_bucket");
     let mut has_inf = false;
     for bucket in histogram.get_bucket() {
         let upper_bound = bucket.upper_bound();
-        let is_inf = upper_bound.is_infinite() && upper_bound.is_sign_positive();
-        has_inf |= is_inf;
-        let mut labels = base_labels.to_vec();
-        labels.push((
-            "le".to_string(),
-            if is_inf {
-                "+Inf".to_string()
-            } else {
-                upper_bound.to_string()
-            },
-        ));
-        push_json_sample(
+        has_inf |= upper_bound == f64::INFINITY;
+        json_sample(
             samples,
             &bucket_name,
-            &labels,
-            JsonValue::from(bucket.cumulative_count()),
-        );
+            labels,
+            Some(("le", &float_label(upper_bound))),
+            bucket.cumulative_count(),
+        )?;
     }
     if !has_inf {
-        let mut labels = base_labels.to_vec();
-        labels.push(("le".to_string(), "+Inf".to_string()));
-        push_json_sample(
+        json_sample(
             samples,
             &bucket_name,
-            &labels,
-            JsonValue::from(histogram.get_sample_count()),
-        );
+            labels,
+            Some(("le", "+Inf")),
+            histogram.get_sample_count(),
+        )?;
     }
-    push_json_sample(
+    json_count_sum(
         samples,
-        &format!("{name}_sum"),
-        base_labels,
-        JsonValue::from(histogram.get_sample_sum()),
-    );
-    push_json_sample(
-        samples,
-        &format!("{name}_count"),
-        base_labels,
-        JsonValue::from(histogram.get_sample_count()),
-    );
+        name,
+        labels,
+        histogram.get_sample_count(),
+        histogram.get_sample_sum(),
+    )
 }
 
-fn push_json_summary(
-    samples: &mut Vec<serde_json::Map<String, JsonValue>>,
+fn json_summary<S: SerializeSeq>(
+    samples: &mut S,
     name: &str,
-    base_labels: &[(String, String)],
+    labels: &[LabelPair],
     summary: &Summary,
-) {
+) -> Result<(), S::Error> {
     for quantile in summary.get_quantile() {
-        let mut labels = base_labels.to_vec();
-        labels.push(("quantile".to_string(), quantile.quantile().to_string()));
-        // Prometheus summaries use the base metric name with a
-        // `quantile` label; only _sum/_count use suffixes.
-        push_json_sample(samples, name, &labels, JsonValue::from(quantile.value()));
+        // Quantiles use the base name, not a separate _quantile suffix.
+        json_sample(
+            samples,
+            name,
+            labels,
+            Some(("quantile", &float_label(quantile.quantile()))),
+            quantile.value(),
+        )?;
     }
-    push_json_sample(
+    json_count_sum(
         samples,
-        &format!("{name}_sum"),
-        base_labels,
-        JsonValue::from(summary.sample_sum()),
-    );
-    push_json_sample(
-        samples,
-        &format!("{name}_count"),
-        base_labels,
-        JsonValue::from(summary.sample_count()),
-    );
+        name,
+        labels,
+        summary.sample_count(),
+        summary.sample_sum(),
+    )
 }
 
-fn json_from_families(families: Vec<MetricFamily>) -> Result<String, RenderError> {
-    let mut samples = Vec::new();
+struct JsonFamilies<'a>(&'a [&'a MetricFamily]);
 
-    for family in families {
-        let name = family.name();
-        let metric_type = family.get_field_type();
-        for metric in family.get_metric() {
-            let base_labels: Vec<(String, String)> = metric
-                .get_label()
-                .iter()
-                .map(|label| (label.name().to_string(), label.value().to_string()))
-                .collect();
-
-            match metric_type {
-                MetricType::COUNTER => push_json_sample(
-                    &mut samples,
-                    name,
-                    &base_labels,
-                    JsonValue::from(metric.get_counter().get_value()),
-                ),
-                MetricType::GAUGE => push_json_sample(
-                    &mut samples,
-                    name,
-                    &base_labels,
-                    JsonValue::from(metric.get_gauge().get_value()),
-                ),
-                MetricType::UNTYPED => push_json_sample(
-                    &mut samples,
-                    name,
-                    &base_labels,
-                    JsonValue::from(metric.get_untyped().get_value()),
-                ),
-                MetricType::HISTOGRAM => {
-                    push_json_histogram(&mut samples, name, &base_labels, metric.get_histogram());
-                }
-                MetricType::SUMMARY => {
-                    push_json_summary(&mut samples, name, &base_labels, metric.get_summary());
+impl Serialize for JsonFamilies<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut samples = serializer.serialize_seq(None)?;
+        for family in self.0 {
+            let name = family.name();
+            let metric_type = family.get_field_type();
+            for metric in family.get_metric() {
+                let labels = metric.get_label();
+                match metric_type {
+                    MetricType::COUNTER => json_sample(
+                        &mut samples,
+                        name,
+                        labels,
+                        None,
+                        metric.get_counter().get_value(),
+                    )?,
+                    MetricType::GAUGE => json_sample(
+                        &mut samples,
+                        name,
+                        labels,
+                        None,
+                        metric.get_gauge().get_value(),
+                    )?,
+                    MetricType::UNTYPED => json_sample(
+                        &mut samples,
+                        name,
+                        labels,
+                        None,
+                        metric.get_untyped().get_value(),
+                    )?,
+                    MetricType::HISTOGRAM => {
+                        json_histogram(&mut samples, name, labels, metric.get_histogram())?;
+                    }
+                    MetricType::SUMMARY => {
+                        json_summary(&mut samples, name, labels, metric.get_summary())?;
+                    }
                 }
             }
         }
+        samples.end()
     }
-
-    serde_json::to_string(&samples).map_err(RenderError::Json)
 }
 
-fn gather_all() -> Vec<MetricFamily> {
-    let mut families = prometheus::gather();
-    families.extend(crate::plugin::metric_families());
-    families.sort_by(|left, right| left.name().cmp(right.name()));
-    families
+fn json_from_families(families: &[&MetricFamily]) -> Result<String, RenderError> {
+    serde_json::to_string(&JsonFamilies(families)).map_err(RenderError::Json)
+}
+
+struct ExpositionSnapshot {
+    registry: Vec<MetricFamily>,
+    plugins: crate::plugin::PluginFamilies,
+}
+
+impl ExpositionSnapshot {
+    fn gather() -> Self {
+        Self {
+            registry: prometheus::gather(),
+            plugins: crate::plugin::metric_families(),
+        }
+    }
+
+    fn ordered_families(&self) -> Vec<&MetricFamily> {
+        let mut families = self
+            .registry
+            .iter()
+            .chain(self.plugins.iter())
+            .collect::<Vec<_>>();
+        families.sort_unstable_by(|left, right| left.name().cmp(right.name()));
+        families
+    }
 }
 
 pub fn render_json() -> Result<String, RenderError> {
-    json_from_families(gather_all())
+    json_from_families(&ExpositionSnapshot::gather().ordered_families())
 }
 
 pub fn render_text() -> Result<String, RenderError> {
-    TextEncoder::new()
-        .encode_to_string(&gather_all())
-        .map_err(RenderError::Prometheus)
+    let snapshot = ExpositionSnapshot::gather();
+    let encoder = TextEncoder::new();
+    let mut output = String::new();
+    for family in snapshot.ordered_families() {
+        encoder
+            .encode_utf8(std::slice::from_ref(family), &mut output)
+            .map_err(RenderError::Prometheus)?;
+    }
+    Ok(output)
 }
 
 #[cfg(test)]
@@ -211,7 +272,7 @@ mod tests {
         let mut metric = Metric::default();
         metric.set_summary(summary);
 
-        let body = json_from_families(vec![family("latency_seconds", MetricType::SUMMARY, metric)])
+        let body = json_from_families(&[&family("latency_seconds", MetricType::SUMMARY, metric)])
             .expect("serialize summary");
         let rows: Vec<Value> = serde_json::from_str(&body).expect("parse JSON");
 
@@ -244,12 +305,9 @@ mod tests {
             histogram.set_bucket(buckets);
             let mut metric = Metric::default();
             metric.set_histogram(histogram);
-            let body = json_from_families(vec![family(
-                "latency_seconds",
-                MetricType::HISTOGRAM,
-                metric,
-            )])
-            .expect("serialize histogram");
+            let body =
+                json_from_families(&[&family("latency_seconds", MetricType::HISTOGRAM, metric)])
+                    .expect("serialize histogram");
             let rows: Vec<Value> = serde_json::from_str(&body).expect("parse JSON");
             let infinities: Vec<_> = rows
                 .iter()
@@ -267,12 +325,41 @@ mod tests {
         let mut metric = Metric::default();
         metric.set_untyped(untyped);
 
-        let body = json_from_families(vec![family("legacy_value", MetricType::UNTYPED, metric)])
+        let body = json_from_families(&[&family("legacy_value", MetricType::UNTYPED, metric)])
             .expect("serialize untyped metric");
         let rows: Vec<Value> = serde_json::from_str(&body).expect("parse JSON");
 
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["_name_"], "legacy_value");
         assert_eq!(rows[0]["_value_"], 7.25);
+    }
+    #[test]
+    fn streaming_json_preserves_labels_escaping_nonfinite_and_integer_counts() {
+        use prometheus::proto::{Gauge, LabelPair};
+        let mut label = LabelPair::default();
+        label.set_name("device".to_owned());
+        label.set_value("unicode: Ω \\ \" newline\n".to_owned());
+        let mut gauge = Gauge::default();
+        gauge.set_value(f64::NAN);
+        let mut metric = Metric::from_label(vec![label]);
+        metric.set_gauge(gauge);
+        let family = family("sensor_value", MetricType::GAUGE, metric);
+        let body = json_from_families(&[&family]).unwrap();
+        let rows: Vec<Value> = serde_json::from_str(&body).unwrap();
+        assert_eq!(rows[0]["device"], "unicode: Ω \\ \" newline\n");
+        assert!(rows[0]["_value_"].is_null());
+        let mut histogram = Histogram::default();
+        histogram.set_sample_count(u64::MAX);
+        let mut metric = Metric::default();
+        metric.set_histogram(histogram);
+        let mut counts = MetricFamily::default();
+        counts.set_name("large_count".to_owned());
+        counts.set_field_type(MetricType::HISTOGRAM);
+        counts.set_metric(vec![metric]);
+        let rows: Vec<Value> =
+            serde_json::from_str(&json_from_families(&[&counts]).unwrap()).unwrap();
+        for row in rows.iter().filter(|row| row["_name_"] != "large_count_sum") {
+            assert_eq!(row["_value_"].as_u64(), Some(u64::MAX));
+        }
     }
 }
