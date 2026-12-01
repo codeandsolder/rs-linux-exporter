@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn permission_absence_is_limited_to_kernel_restricted_fields() {
         for (filename, _) in FIELDS {
-            let AttributeAvailability::Optional(errnos) = field_availability(filename) else {
+            let Optional(errnos) = field_availability(filename) else {
                 panic!("DMI fields are optional");
             };
             let restricted = matches!(
