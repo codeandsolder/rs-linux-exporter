@@ -74,13 +74,13 @@ jobs:
           node-version: 26
       - name: Resolve the native quarantined compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@31df841e7e430e9d22934d481d2269455d0d11a7 # main
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@31df841e7e430e9d22934d481d2269455d0d11a7 # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
           cache-scope: deb-${{ matrix.distro }}
@@ -90,7 +90,7 @@ jobs:
           bash make_deb.sh
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@a8aced33d59dcddd17d36215c53c8aca5e09c131 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@31df841e7e430e9d22934d481d2269455d0d11a7 # main
       - name: Test package install and upgrade
         run: |
           dpkg -i dist/*.deb
