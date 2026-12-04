@@ -34,7 +34,7 @@ wait-timeout = "0.2.1"
 futures-util = "0.3.31"
 zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1", "zbus-async-tokio"] }
 regex = "1"
-rtime-clock = { version = "0.16.0", default-features = false }
+rtime-clock = { version = "0.17.0", default-features = false }
 etc-os-release = { version = "0.2.0", features = ["date"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
 lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "831c87c6889d8e3984e049f24dff79991c9abaf5" }
