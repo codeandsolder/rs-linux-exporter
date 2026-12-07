@@ -146,7 +146,10 @@ mod tests {
                 .any(|label| label.name() == "board_name" && label.value().is_empty())
         );
         assert!(update_metrics_from_path(&metrics, &root.join("absent")).is_success());
-        assert!(registry.gather().is_empty());
+        assert_eq!(
+            registry.gather(),
+            [] as [prometheus::proto::MetricFamily; 0]
+        );
     }
 
     #[test]

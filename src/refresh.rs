@@ -447,10 +447,9 @@ mod tests {
         assert_eq!(results, (0..64).map(|index| index * 3).collect::<Vec<_>>());
         assert!(peak.load(Ordering::Relaxed) <= MAX_CONCURRENT_PROBES_PER_REFRESH);
         assert_eq!(active.load(Ordering::Relaxed), 0);
-        assert!(
-            bounded_probe_map(0..0, |index| index)
-                .expect("empty input")
-                .is_empty()
+        assert_eq!(
+            bounded_probe_map(0..0, |index| index).expect("empty input"),
+            [] as [i32; 0]
         );
     }
 

@@ -365,10 +365,9 @@ mod tests {
         );
         fs::remove_dir_all(mc).unwrap();
         assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
-        assert!(
-            prometheus::core::Collector::collect(&metrics.mc_ce_count)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.mc_ce_count)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
     }
 }

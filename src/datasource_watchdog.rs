@@ -220,10 +220,9 @@ mod tests {
                 .len(),
             2
         );
-        assert!(
-            prometheus::core::Collector::collect(&metrics.timeleft_seconds)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.timeleft_seconds)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
         fs::remove_dir_all(first).unwrap();
         fs::remove_dir_all(second.join("bootstatus")).unwrap();

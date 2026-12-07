@@ -101,6 +101,9 @@ mod tests {
         );
         fs::remove_dir_all(dir.path().join("cpu7")).unwrap();
         assert!(update_metrics_from_path(&metrics, dir.path()).is_success());
-        assert!(registry.gather().is_empty());
+        assert_eq!(
+            registry.gather(),
+            [] as [prometheus::proto::MetricFamily; 0]
+        );
     }
 }

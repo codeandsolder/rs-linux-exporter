@@ -722,7 +722,7 @@ mod tests {
         let mut store = SnapshotStore::default();
         store
             .insert(
-                snapshot.plugin.clone(),
+                snapshot.plugin,
                 Duration::from_secs(30),
                 payload.clone(),
                 now,
@@ -736,10 +736,16 @@ mod tests {
                 .collect(),
             now,
         );
-        assert!(std::ptr::eq(view.iter().next().unwrap(), &payload[0]));
+        assert!(std::ptr::eq(
+            view.iter().next().unwrap(),
+            &raw const payload[0]
+        ));
         store.expire(now + Duration::from_secs(30));
         assert!(store.entries.values().all(|entry| entry.families.is_none()));
-        assert!(std::ptr::eq(view.iter().next().unwrap(), &payload[0]));
+        assert!(std::ptr::eq(
+            view.iter().next().unwrap(),
+            &raw const payload[0]
+        ));
         let expired = PluginFamilies::from_entries(
             store.entries.into_iter().collect(),
             now + Duration::from_secs(30),

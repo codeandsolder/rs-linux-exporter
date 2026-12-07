@@ -177,7 +177,7 @@ mod tests {
             apply_counter_samples(
                 &previous,
                 samples,
-                |_| &counter,
+                |()| &counter,
                 |key| retain && key.labels[0] == "a",
                 "test",
             )
@@ -193,10 +193,9 @@ mod tests {
         assert_eq!(counter.with_label_values(&["a"]).get(), 8.0);
         assert!(apply(Vec::new(), false).is_success());
         assert!(previous.lock().unwrap().is_empty());
-        assert!(
-            prometheus::core::Collector::collect(&counter)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&counter)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
     }
 

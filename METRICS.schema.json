@@ -71,6 +71,146 @@
       ]
     },
     {
+      "name": "metrics_push_attempts_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "HTTP requests attempted, including replay and retries.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_failures_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "HTTP requests that did not receive a successful acknowledgement.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_dropped_batches_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Admitted batches lost or corrupt spool frames discarded.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_rejected_payloads_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Payloads rejected by admission or worker closure.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_outstanding_payloads",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Admitted payloads not yet acknowledged, spooled or dropped.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_outstanding_bytes",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Accounted bytes reserved by those payloads (not process RSS).",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_sent_batches_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Successfully acknowledged HTTP requests.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_sent_samples_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Samples in acknowledged requests, including replay.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_sent_compressed_bytes_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Compressed body bytes acknowledged by the server.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_sent_uncompressed_bytes_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Uncompressed sample bytes in acknowledged requests.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_replayed_batches_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Successfully acknowledged requests containing persisted data.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_encoded_samples_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Samples compressed by this worker for live delivery.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_encoded_compressed_bytes_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Compressed bytes produced for live delivery.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_encoded_uncompressed_bytes_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Uncompressed bytes encoded for live delivery.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_request_duration_microseconds_total",
+      "group": "push_health",
+      "type": "Counter",
+      "description": "Cumulative elapsed time for successful and failed HTTP attempts.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_last_request_duration_microseconds",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Elapsed time of the most recently completed HTTP attempt.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_pending_batches",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Encoded batches awaiting acknowledgement in RAM.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_spool_bytes",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Bytes of published spool files awaiting acknowledgement.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_oldest_pending_age_seconds",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Age of the oldest encoded RAM or persisted batch; zero when empty.",
+      "labels": []
+    },
+    {
+      "name": "metrics_push_last_success_unixtime",
+      "group": "push_health",
+      "type": "Gauge",
+      "description": "Unix seconds of the most recent acknowledgement, or zero before one.",
+      "labels": []
+    },
+    {
       "name": "cgroup_units",
       "group": "cgroup",
       "type": "Gauge",
@@ -4839,6 +4979,31 @@
         "background_collector_refresh_success",
         "background_collector_refresh_timestamp_seconds",
         "background_collector_last_success_timestamp_seconds"
+      ]
+    },
+    {
+      "name": "push_health",
+      "metrics": [
+        "metrics_push_attempts_total",
+        "metrics_push_failures_total",
+        "metrics_push_dropped_batches_total",
+        "metrics_push_rejected_payloads_total",
+        "metrics_push_outstanding_payloads",
+        "metrics_push_outstanding_bytes",
+        "metrics_push_sent_batches_total",
+        "metrics_push_sent_samples_total",
+        "metrics_push_sent_compressed_bytes_total",
+        "metrics_push_sent_uncompressed_bytes_total",
+        "metrics_push_replayed_batches_total",
+        "metrics_push_encoded_samples_total",
+        "metrics_push_encoded_compressed_bytes_total",
+        "metrics_push_encoded_uncompressed_bytes_total",
+        "metrics_push_request_duration_microseconds_total",
+        "metrics_push_last_request_duration_microseconds",
+        "metrics_push_pending_batches",
+        "metrics_push_spool_bytes",
+        "metrics_push_oldest_pending_age_seconds",
+        "metrics_push_last_success_unixtime"
       ]
     },
     {

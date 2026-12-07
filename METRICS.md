@@ -37,6 +37,33 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `background_collector_refresh_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently completed background collector refresh. |
 | `background_collector_last_success_timestamp_seconds` | GaugeVec | Unix timestamp of the most recently successful background collector refresh. |
 
+## push_health
+
+| Metric | Type | Description |
+|---|---|---|
+| `metrics_push_attempts_total` | Counter | HTTP requests attempted, including replay and retries. |
+| `metrics_push_failures_total` | Counter | HTTP requests that did not receive a successful acknowledgement. |
+| `metrics_push_dropped_batches_total` | Counter | Admitted batches lost or corrupt spool frames discarded. |
+| `metrics_push_rejected_payloads_total` | Counter | Payloads rejected by admission or worker closure. |
+| `metrics_push_outstanding_payloads` | Gauge | Admitted payloads not yet acknowledged, spooled or dropped. |
+| `metrics_push_outstanding_bytes` | Gauge | Accounted bytes reserved by those payloads (not process RSS). |
+| `metrics_push_sent_batches_total` | Counter | Successfully acknowledged HTTP requests. |
+| `metrics_push_sent_samples_total` | Counter | Samples in acknowledged requests, including replay. |
+| `metrics_push_sent_compressed_bytes_total` | Counter | Compressed body bytes acknowledged by the server. |
+| `metrics_push_sent_uncompressed_bytes_total` | Counter | Uncompressed sample bytes in acknowledged requests. |
+| `metrics_push_replayed_batches_total` | Counter | Successfully acknowledged requests containing persisted data. |
+| `metrics_push_encoded_samples_total` | Counter | Samples compressed by this worker for live delivery. |
+| `metrics_push_encoded_compressed_bytes_total` | Counter | Compressed bytes produced for live delivery. |
+| `metrics_push_encoded_uncompressed_bytes_total` | Counter | Uncompressed bytes encoded for live delivery. |
+| `metrics_push_request_duration_microseconds_total` | Counter | Cumulative elapsed time for successful and failed HTTP attempts. |
+| `metrics_push_last_request_duration_microseconds` | Gauge | Elapsed time of the most recently completed HTTP attempt. |
+| `metrics_push_pending_batches` | Gauge | Encoded batches awaiting acknowledgement in RAM. |
+| `metrics_push_spool_bytes` | Gauge | Bytes of published spool files awaiting acknowledgement. |
+| `metrics_push_oldest_pending_age_seconds` | Gauge | Age of the oldest encoded RAM or persisted batch; zero when empty. |
+| `metrics_push_last_success_unixtime` | Gauge | Unix seconds of the most recent acknowledgement, or zero before one. |
+
+Available when active push is configured. The sender health observations are shared by both pull formats and the push sampler; counters are process-local.
+
 ## cgroup
 
 | Metric | Type | Description |

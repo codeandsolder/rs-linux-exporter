@@ -1,5 +1,7 @@
 use crate::config::AppConfig;
-use lurkmoar::{Client, ClientBuilder, Error};
+use crate::metric_support::prometheus_u64;
+use lurkmoar::{Client, ClientBuilder, Error, HealthMetric, HealthMetricKind};
+use prometheus::proto::{Counter, Gauge, Metric, MetricFamily, MetricType};
 use std::io;
 use std::sync::OnceLock;
 use std::thread;
@@ -80,16 +82,94 @@ fn run_sampler(client: &Client, interval: Duration, runtime: &Handle) -> Error {
     }
 }
 
-pub fn append_health(text: &mut String) {
-    let Some(client) = CLIENT.get() else {
-        return;
-    };
-    text.push_str(&client.health_prometheus("metrics_push"));
+fn health_family(observation: HealthMetric) -> MetricFamily {
+    let mut family = MetricFamily::default();
+    family.set_name(format!("metrics_push_{}", observation.suffix));
+    family.set_help(observation.help.to_owned());
+    let mut sample = Metric::default();
+    let value = prometheus_u64(observation.value);
+    match observation.kind {
+        HealthMetricKind::Counter => {
+            family.set_field_type(MetricType::COUNTER);
+            let mut counter = Counter::default();
+            counter.set_value(value);
+            sample.set_counter(counter);
+        }
+        HealthMetricKind::Gauge => {
+            family.set_field_type(MetricType::GAUGE);
+            let mut gauge = Gauge::default();
+            gauge.set_value(value);
+            sample.set_gauge(gauge);
+        }
+    }
+    family.set_metric(vec![sample]);
+    family
+}
+
+/// Generate the sender health families from one point-in-time client snapshot.
+/// Both pull formats and the active push sampler consume these same families.
+pub fn metric_families() -> impl Iterator<Item = MetricFamily> {
+    CLIENT
+        .get()
+        .into_iter()
+        .flat_map(|client| client.health().metrics())
+        .map(health_family)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_health_contract_matches_schema_and_both_expositions() {
+        let snapshot = lurkmoar::HealthSnapshot {
+            attempts_total: 123,
+            outstanding_payloads: 17,
+            ..lurkmoar::HealthSnapshot::default()
+        };
+        let schema: serde_json::Value =
+            serde_json::from_str(include_str!("../METRICS.schema.json")).unwrap();
+        let documented = schema["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|metric| metric["group"] == "push_health")
+            .collect::<Vec<_>>();
+        let families = snapshot.metrics().map(health_family);
+        assert_eq!(documented.len(), families.len());
+        let refs = families.iter().collect::<Vec<_>>();
+        let json = crate::exposition::json_from_families(&refs).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
+        let text = prometheus::TextEncoder::new()
+            .encode_to_string(&families)
+            .unwrap();
+        assert_eq!(rows.len(), families.len());
+        for (observation, family) in snapshot.metrics().into_iter().zip(&families) {
+            let name = family.name();
+            let metric = documented
+                .iter()
+                .find(|metric| metric["name"] == name)
+                .unwrap();
+            let expected_type = match observation.kind {
+                HealthMetricKind::Counter => "Counter",
+                HealthMetricKind::Gauge => "Gauge",
+            };
+            assert_eq!(metric["type"], expected_type);
+            assert_eq!(metric["description"], observation.help);
+            assert_eq!(
+                metric["labels"].as_array().unwrap().as_slice(),
+                &[] as &[serde_json::Value]
+            );
+            assert!(text.contains(&format!("# TYPE {name} {}\n", observation.kind.as_str())));
+            let row = rows.iter().find(|row| row["_name_"] == name).unwrap();
+            assert_eq!(
+                row["_value_"].as_f64(),
+                Some(prometheus_u64(observation.value))
+            );
+        }
+        assert!(text.contains("metrics_push_attempts_total 123\n"));
+        assert!(text.contains("metrics_push_outstanding_payloads 17\n"));
+    }
 
     #[test]
     fn only_a_closed_delivery_worker_is_terminal() {

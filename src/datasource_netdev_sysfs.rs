@@ -333,21 +333,19 @@ mod tests {
         assert_eq!(report.error_count(), 1);
         assert_eq!(
             metrics.carrier_changes.with_label_values(&["eth0"]).get(),
-            2147483648.0
+            2_147_483_648.0
         );
         assert_eq!(
             metrics.operstate.with_label_values(&["eth0", "down"]).get(),
             1.0
         );
-        assert!(
-            prometheus::core::Collector::collect(&metrics.speed_mbps)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.speed_mbps)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
-        assert!(
-            prometheus::core::Collector::collect(&metrics.carrier)[0]
-                .get_metric()
-                .is_empty()
+        assert_eq!(
+            prometheus::core::Collector::collect(&metrics.carrier)[0].get_metric(),
+            &[] as &[prometheus::proto::Metric]
         );
         assert_eq!(parse_signed_display_u32("4294967295"), Some(u32::MAX));
         assert_eq!(parse_signed_display_u32("4294967296"), None);
