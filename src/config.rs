@@ -674,7 +674,7 @@ impl AppConfig {
             return Err(ConfigError::MissingPushUrl);
         }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(ConfigError::InvalidPushUrl(url.to_string()));
+            return Err(ConfigError::InvalidPushUrl(url.clone()));
         }
         if !(100..=60_000).contains(&self.push_interval_ms) {
             return Err(ConfigError::InvalidPushInterval);

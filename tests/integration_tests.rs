@@ -57,7 +57,7 @@ async fn push_delivers_timestamped_gzip_without_listener() {
     let spool = dir.path().join("spool");
     std::fs::write(
         dir.path().join("config.toml"),
-        &format!(
+        format!(
             "disabled_datasources = [\"ipmi\", \"conntrack\"]\n\
              push_url = \"http://127.0.0.1:{receiver_port}/api/v1/import/prometheus\"\n\
              push_interval_ms = 1000\n\

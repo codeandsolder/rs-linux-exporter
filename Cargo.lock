@@ -1880,8 +1880,3 @@ dependencies = [
  "futures-core",
  "futures-io",
 ]
-
-[[patch.unused]]
-name = "rtime-clock"
-version = "0.16.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Frtime-clock#47738b14b88b7e269af4725574e04ae2c353c65c"
