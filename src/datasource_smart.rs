@@ -514,22 +514,8 @@ mod tests {
 
     #[test]
     fn refresh_preserves_successful_drives_and_reports_collection_failures() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("test directory");
-        let binary = dir.path().join("smartctl");
-        std::fs::write(&binary, r#"#!/bin/sh
-if [ "$1" = "--scan-open" ]; then
-    printf '%s' '{"devices":[{"name":"/dev/sda","type":"megaraid,0"},{"name":"/dev/sda","type":"megaraid,1"},{"name":"/dev/sda","type":"megaraid,2"}]}'
-    exit 0
-fi
-case "$4" in
-    megaraid,0) printf '%s' '{"temperature":{"current":31}}'; exit 8 ;;
-    megaraid,1) printf '%s' '{"temperature":{"current":42}}'; exit 4 ;;
-    *) exit 2 ;;
-esac
-"#).expect("write fixture");
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-            .expect("executable fixture");
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/smartctl-partial-scan.sh");
         let settings = SmartSettings {
             binary: binary.to_str().expect("UTF-8 path").to_owned(),
             timeout: Duration::from_secs(1),
