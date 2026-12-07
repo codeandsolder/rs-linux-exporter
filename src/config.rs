@@ -720,7 +720,7 @@ impl AppConfig {
 
     pub fn load() -> Self {
         let mut config = match fs::read_to_string(CONFIG_PATH) {
-            Ok(contents) => match toml::from_str(&contents) {
+            Ok(contents) => match toml::from_str::<Self>(&contents) {
                 Ok(config) => config,
                 Err(err) => {
                     eprintln!("Failed to parse {CONFIG_PATH}: {err}");
