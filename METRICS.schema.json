@@ -814,7 +814,7 @@
     {
       "name": "smart_power_cycles_total",
       "group": "smart",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "SMART-reported power-cycle count.",
       "labels": [
         "device",
@@ -844,7 +844,7 @@
     {
       "name": "smart_unsafe_shutdowns_total",
       "group": "smart",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "NVMe unsafe shutdown count.",
       "labels": [
         "device",
@@ -854,7 +854,7 @@
     {
       "name": "smart_media_errors_total",
       "group": "smart",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "NVMe media/data integrity error count.",
       "labels": [
         "device",
@@ -2002,7 +2002,7 @@
     {
       "name": "cpu_seconds_total",
       "group": "procfs",
-      "type": "GaugeVec",
+      "type": "CounterVec",
       "description": "CPU time spent in seconds",
       "labels": [
         "cpu",
@@ -2014,19 +2014,41 @@
           "nice",
           "system",
           "idle",
-          "iowait",
           "irq",
           "softirq",
-          "steal",
+          "steal"
+        ]
+      }
+    },
+    {
+      "name": "cpu_guest_seconds_total",
+      "group": "procfs",
+      "type": "CounterVec",
+      "description": "Guest CPU time in seconds, already included in the primary user and nice CPU counters",
+      "labels": [
+        "cpu",
+        "mode"
+      ],
+      "label_values": {
+        "mode": [
           "guest",
           "guest_nice"
         ]
       }
     },
     {
+      "name": "cpu_iowait_seconds",
+      "group": "procfs",
+      "type": "GaugeVec",
+      "description": "Raw CPU I/O wait time in seconds; the Linux kernel may decrease this value",
+      "labels": [
+        "cpu"
+      ]
+    },
+    {
       "name": "cpu_context_switches_total",
       "group": "procfs",
-      "type": "Gauge",
+      "type": "IntCounterVec",
       "description": "Number of context switches since boot",
       "labels": []
     },
@@ -2040,7 +2062,7 @@
     {
       "name": "processes_forked_total",
       "group": "procfs",
-      "type": "Gauge",
+      "type": "IntCounterVec",
       "description": "Number of forks since boot",
       "labels": []
     },
@@ -3914,7 +3936,7 @@
     {
       "name": "edac_mc_correctable_errors_total",
       "group": "edac",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "Total correctable memory errors on this controller",
       "labels": [
         "controller"
@@ -3923,7 +3945,7 @@
     {
       "name": "edac_mc_uncorrectable_errors_total",
       "group": "edac",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "Total uncorrectable memory errors on this controller",
       "labels": [
         "controller"
@@ -3932,7 +3954,7 @@
     {
       "name": "edac_mc_correctable_errors_noinfo_total",
       "group": "edac",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "Correctable errors without DIMM slot info",
       "labels": [
         "controller"
@@ -3941,7 +3963,7 @@
     {
       "name": "edac_mc_uncorrectable_errors_noinfo_total",
       "group": "edac",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "Uncorrectable errors without DIMM slot info",
       "labels": [
         "controller"
@@ -3968,7 +3990,7 @@
     {
       "name": "edac_dimm_correctable_errors_total",
       "group": "edac",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "Correctable errors on this DIMM",
       "labels": [
         "controller",
@@ -3979,7 +4001,7 @@
     {
       "name": "edac_dimm_uncorrectable_errors_total",
       "group": "edac",
-      "type": "GaugeVec",
+      "type": "IntCounterVec",
       "description": "Uncorrectable errors on this DIMM",
       "labels": [
         "controller",
@@ -4874,7 +4896,7 @@
     {
       "name": "host_package_database_timestamp_seconds",
       "group": "lifecycle",
-      "type": "GaugeVec",
+      "type": "IntGaugeVec",
       "description": "Modification timestamp of the host package database.",
       "labels": [
         "backend"
@@ -5253,6 +5275,8 @@
         "load_average",
         "load_processes",
         "cpu_seconds_total",
+        "cpu_guest_seconds_total",
+        "cpu_iowait_seconds",
         "cpu_context_switches_total",
         "cpu_boot_time_seconds",
         "processes_forked_total",

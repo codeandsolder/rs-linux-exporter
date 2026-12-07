@@ -1,9 +1,9 @@
 use crate::collection::CollectionReport;
 use crate::config::AppConfig;
-use crate::metric_support::{RegisterMetricResultExt, prometheus_u64};
+use crate::metric_support::{RegisterMetricResultExt, prometheus_u64, publish_absolute_integer};
 use crate::refresh::{RefreshState, poll_background};
 use crate::runtime::debug_enabled;
-use prometheus::GaugeVec;
+use prometheus::{GaugeVec, IntCounterVec, Registry};
 use serde::Deserialize;
 use serde_json::Value;
 use std::process::Command;
@@ -30,11 +30,11 @@ struct SmartMetrics {
     passed: GaugeVec,
     temperature_celsius: GaugeVec,
     power_on_hours: GaugeVec,
-    power_cycles: GaugeVec,
+    power_cycles: IntCounterVec,
     percentage_used: GaugeVec,
     available_spare_ratio: GaugeVec,
-    unsafe_shutdowns: GaugeVec,
-    media_errors: GaugeVec,
+    unsafe_shutdowns: IntCounterVec,
+    media_errors: IntCounterVec,
     attribute_raw: GaugeVec,
     attribute_value: GaugeVec,
     attribute_worst: GaugeVec,
@@ -43,90 +43,104 @@ struct SmartMetrics {
 }
 
 impl SmartMetrics {
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            info: prometheus::register_gauge_vec!(
+            info: prometheus::register_gauge_vec_with_registry!(
                 "smart_device_info",
                 "SMART device identity.",
-                &["device", "device_type", "model", "serial", "protocol"]
+                &["device", "device_type", "model", "serial", "protocol"],
+                registry
             )
             .or_exit("smart_device_info"),
-            passed: prometheus::register_gauge_vec!(
+            passed: prometheus::register_gauge_vec_with_registry!(
                 "smart_status_passed",
                 "Whether the device SMART health assessment passed.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_status_passed"),
-            temperature_celsius: prometheus::register_gauge_vec!(
+            temperature_celsius: prometheus::register_gauge_vec_with_registry!(
                 "smart_temperature_celsius",
                 "Current SMART-reported device temperature.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_temperature_celsius"),
-            power_on_hours: prometheus::register_gauge_vec!(
+            power_on_hours: prometheus::register_gauge_vec_with_registry!(
                 "smart_power_on_hours",
                 "SMART-reported power-on hours.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_power_on_hours"),
-            power_cycles: prometheus::register_gauge_vec!(
+            power_cycles: prometheus::register_int_counter_vec_with_registry!(
                 "smart_power_cycles_total",
                 "SMART-reported power-cycle count.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_power_cycles_total"),
-            percentage_used: prometheus::register_gauge_vec!(
+            percentage_used: prometheus::register_gauge_vec_with_registry!(
                 "smart_percentage_used",
                 "NVMe endurance percentage used.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_percentage_used"),
-            available_spare_ratio: prometheus::register_gauge_vec!(
+            available_spare_ratio: prometheus::register_gauge_vec_with_registry!(
                 "smart_available_spare_ratio",
                 "NVMe available spare as a ratio from 0 to 1.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_available_spare_ratio"),
-            unsafe_shutdowns: prometheus::register_gauge_vec!(
+            unsafe_shutdowns: prometheus::register_int_counter_vec_with_registry!(
                 "smart_unsafe_shutdowns_total",
                 "NVMe unsafe shutdown count.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_unsafe_shutdowns_total"),
-            media_errors: prometheus::register_gauge_vec!(
+            media_errors: prometheus::register_int_counter_vec_with_registry!(
                 "smart_media_errors_total",
                 "NVMe media/data integrity error count.",
-                &["device", "device_type"]
+                &["device", "device_type"],
+                registry
             )
             .or_exit("smart_media_errors_total"),
-            attribute_raw: prometheus::register_gauge_vec!(
+            attribute_raw: prometheus::register_gauge_vec_with_registry!(
                 "smart_attribute_raw",
                 "Raw ATA SMART attribute value.",
-                &["device", "device_type", "id", "name"]
+                &["device", "device_type", "id", "name"],
+                registry
             )
             .or_exit("smart_attribute_raw"),
-            attribute_value: prometheus::register_gauge_vec!(
+            attribute_value: prometheus::register_gauge_vec_with_registry!(
                 "smart_attribute_value",
                 "Normalized ATA SMART attribute value.",
-                &["device", "device_type", "id", "name"]
+                &["device", "device_type", "id", "name"],
+                registry
             )
             .or_exit("smart_attribute_value"),
-            attribute_worst: prometheus::register_gauge_vec!(
+            attribute_worst: prometheus::register_gauge_vec_with_registry!(
                 "smart_attribute_worst",
                 "Worst normalized ATA SMART attribute value.",
-                &["device", "device_type", "id", "name"]
+                &["device", "device_type", "id", "name"],
+                registry
             )
             .or_exit("smart_attribute_worst"),
-            attribute_threshold: prometheus::register_gauge_vec!(
+            attribute_threshold: prometheus::register_gauge_vec_with_registry!(
                 "smart_attribute_threshold",
                 "ATA SMART attribute failure threshold.",
-                &["device", "device_type", "id", "name"]
+                &["device", "device_type", "id", "name"],
+                registry
             )
             .or_exit("smart_attribute_threshold"),
-            attribute_failed: prometheus::register_gauge_vec!(
+            attribute_failed: prometheus::register_gauge_vec_with_registry!(
                 "smart_attribute_failed",
                 "Whether an ATA SMART attribute is currently or previously failed.",
-                &["device", "device_type", "id", "name"]
+                &["device", "device_type", "id", "name"],
+                registry
             )
             .or_exit("smart_attribute_failed"),
         }
@@ -154,7 +168,7 @@ static METRICS: OnceLock<SmartMetrics> = OnceLock::new();
 static REFRESH: Mutex<RefreshState<Snapshot>> = Mutex::new(RefreshState::new());
 
 fn metrics() -> &'static SmartMetrics {
-    METRICS.get_or_init(SmartMetrics::new)
+    METRICS.get_or_init(|| SmartMetrics::new(prometheus::default_registry()))
 }
 
 struct SmartSettings {
@@ -289,7 +303,12 @@ fn apply_ata_attributes(metrics: &SmartMetrics, device: &ScanDevice, value: &Val
     }
 }
 
-fn apply_device(metrics: &SmartMetrics, scan: &ScanDevice, value: &Value) {
+fn apply_device(
+    metrics: &SmartMetrics,
+    scan: &ScanDevice,
+    value: &Value,
+    report: &mut CollectionReport,
+) {
     // The scan's command selector is the identity. Controller-backed drives
     // can share /dev paths but differ in their smartctl -d selectors.
     let labels = [scan.name.as_str(), scan.device_type.as_str()];
@@ -322,14 +341,15 @@ fn apply_device(metrics: &SmartMetrics, scan: &ScanDevice, value: &Value) {
     if let Some(hours) = number(value, &["power_on_time", "hours"]) {
         metrics.power_on_hours.with_label_values(&labels).set(hours);
     }
-    if let Some(cycles) = integer(value, &["power_cycle_count"]) {
-        metrics
-            .power_cycles
-            .with_label_values(&labels)
-            .set(prometheus_u64(cycles));
+    let nvme = value.get("nvme_smart_health_information_log");
+    if let Some(cycles) = nvme
+        .and_then(|data| integer(data, &["power_cycles"]))
+        .or_else(|| integer(value, &["power_cycle_count"]))
+    {
+        publish_absolute_integer(&metrics.power_cycles, &labels, cycles, report);
     }
 
-    if let Some(nvme) = value.get("nvme_smart_health_information_log") {
+    if let Some(nvme) = nvme {
         if let Some(percentage) = nvme.get("percentage_used").and_then(Value::as_f64) {
             metrics
                 .percentage_used
@@ -342,23 +362,13 @@ fn apply_device(metrics: &SmartMetrics, scan: &ScanDevice, value: &Value) {
                 .with_label_values(&labels)
                 .set(spare / 100.0);
         }
-        if let Some(unsafe_shutdowns) = nvme.get("unsafe_shutdowns").and_then(Value::as_u64) {
-            metrics
-                .unsafe_shutdowns
-                .with_label_values(&labels)
-                .set(prometheus_u64(unsafe_shutdowns));
-        }
-        if let Some(media_errors) = nvme.get("media_errors").and_then(Value::as_u64) {
-            metrics
-                .media_errors
-                .with_label_values(&labels)
-                .set(prometheus_u64(media_errors));
-        }
-        if let Some(cycles) = nvme.get("power_cycles").and_then(Value::as_u64) {
-            metrics
-                .power_cycles
-                .with_label_values(&labels)
-                .set(prometheus_u64(cycles));
+        for (field, metric) in [
+            ("unsafe_shutdowns", &metrics.unsafe_shutdowns),
+            ("media_errors", &metrics.media_errors),
+        ] {
+            if let Some(value) = integer(nvme, &[field]) {
+                publish_absolute_integer(metric, &labels, value, report);
+            }
         }
         if let Some(hours) = nvme.get("power_on_hours").and_then(Value::as_u64) {
             metrics
@@ -444,10 +454,11 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
         |snapshot, _| {
             let metrics = metrics();
             metrics.reset();
+            let mut report = snapshot.report;
             for entry in snapshot.devices {
-                apply_device(metrics, &entry.device, &entry.value);
+                apply_device(metrics, &entry.device, &entry.value, &mut report);
             }
-            snapshot.report
+            report
         },
     )
 }
@@ -458,11 +469,8 @@ mod tests {
 
     #[test]
     fn smartctl_health_bits_preserve_data_but_collection_bits_are_reported() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("test directory");
-        let binary = dir.path().join("smartctl");
         let settings = SmartSettings {
-            binary: binary.to_str().expect("UTF-8 path").to_owned(),
+            binary: "/bin/sh".to_owned(),
             timeout: Duration::from_secs(1),
         };
         for (code, incomplete, unavailable) in [
@@ -473,17 +481,14 @@ mod tests {
             (128, false, false),
             (132, true, false),
         ] {
-            std::fs::write(&binary, format!("#!/bin/sh\nprintf '{{}}'\nexit {code}\n"))
-                .expect("write fixture");
-            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-                .expect("executable fixture");
-            let output = run_smartctl(&settings, &[], "test smartctl").expect("JSON output");
+            let script = format!("printf '{{}}'; exit {code}");
+            let output =
+                run_smartctl(&settings, &["-c", &script], "test smartctl").expect("JSON output");
             assert_eq!(output.text, "{}");
             assert_eq!(output.incomplete, incomplete);
             assert_eq!(output.device_unavailable, unavailable);
         }
-        std::fs::write(&binary, "#!/bin/sh\nexit 1\n").expect("write fixture");
-        assert!(run_smartctl(&settings, &[], "test smartctl").is_err());
+        assert!(run_smartctl(&settings, &["-c", "exit 1"], "test smartctl").is_err());
     }
 
     #[test]
@@ -509,22 +514,8 @@ mod tests {
 
     #[test]
     fn refresh_preserves_successful_drives_and_reports_collection_failures() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = tempfile::tempdir().expect("test directory");
-        let binary = dir.path().join("smartctl");
-        std::fs::write(&binary, r#"#!/bin/sh
-if [ "$1" = "--scan-open" ]; then
-    printf '%s' '{"devices":[{"name":"/dev/sda","type":"megaraid,0"},{"name":"/dev/sda","type":"megaraid,1"},{"name":"/dev/sda","type":"megaraid,2"}]}'
-    exit 0
-fi
-case "$4" in
-    megaraid,0) printf '%s' '{"temperature":{"current":31}}'; exit 8 ;;
-    megaraid,1) printf '%s' '{"temperature":{"current":42}}'; exit 4 ;;
-    *) exit 2 ;;
-esac
-"#).expect("write fixture");
-        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700))
-            .expect("executable fixture");
+        let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/smartctl-partial-scan.sh");
         let settings = SmartSettings {
             binary: binary.to_str().expect("UTF-8 path").to_owned(),
             timeout: Duration::from_secs(1),
@@ -532,10 +523,10 @@ esac
         let snapshot = collect(&settings).expect("partial device snapshot");
         assert!(!snapshot.report.is_success());
         assert_eq!(snapshot.devices.len(), 2);
-        let metrics = metrics();
-        metrics.reset();
+        let metrics = &SmartMetrics::new(&Registry::new());
+        let mut report = snapshot.report;
         for entry in &snapshot.devices {
-            apply_device(metrics, &entry.device, &entry.value);
+            apply_device(metrics, &entry.device, &entry.value, &mut report);
         }
         assert_eq!(
             metrics
@@ -551,6 +542,56 @@ esac
                 .get(),
             42.0
         );
+    }
+
+    #[test]
+    fn cumulative_smart_counts_keep_device_resets_and_integer_precision() {
+        let registry = Registry::new();
+        let metrics = SmartMetrics::new(&registry);
+        let device = ScanDevice {
+            name: "/dev/nvme0".to_owned(),
+            device_type: "nvme".to_owned(),
+            protocol: "NVMe".to_owned(),
+        };
+        let mut report = CollectionReport::success();
+        for expected in [u64::MAX, 3] {
+            let value = serde_json::json!({
+                "power_cycle_count": 1,
+                "nvme_smart_health_information_log": {
+                    "power_cycles": expected,
+                    "unsafe_shutdowns": 2,
+                    "media_errors": 4
+                }
+            });
+            apply_device(&metrics, &device, &value, &mut report);
+            assert_eq!(
+                metrics
+                    .power_cycles
+                    .with_label_values(&["/dev/nvme0", "nvme"])
+                    .get(),
+                expected
+            );
+        }
+        assert!(report.is_success());
+        assert_eq!(
+            metrics
+                .unsafe_shutdowns
+                .with_label_values(&["/dev/nvme0", "nvme"])
+                .get(),
+            2
+        );
+        let families = registry.gather();
+        let media = families
+            .iter()
+            .find(|f| f.name() == "smart_media_errors_total")
+            .unwrap();
+        assert_eq!(
+            media.get_field_type(),
+            prometheus::proto::MetricType::COUNTER
+        );
+        assert_eq!(media.get_metric()[0].get_counter().get_value(), 4.0);
+        metrics.reset();
+        assert_eq!(registry.gather().len(), 0);
     }
 
     #[test]

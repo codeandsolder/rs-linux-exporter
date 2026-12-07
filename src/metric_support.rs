@@ -119,6 +119,25 @@ pub fn apply_counter_samples<'a, F: Copy + Eq + Hash>(
     report
 }
 
+/// Publish a directly observed integer counter without adding another
+/// exporter-owned accumulation epoch.
+pub fn publish_absolute_integer(
+    metric: &prometheus::IntCounterVec,
+    labels: &[&str],
+    value: u64,
+    report: &mut CollectionReport,
+) {
+    if let Err(error) = metric
+        .get_metric_with_label_values(labels)
+        .and_then(|counter| counter.set_absolute(value))
+    {
+        report.record_error();
+        if debug_enabled() {
+            eprintln!("absolute counter observation {labels:?}: {error}");
+        }
+    }
+}
+
 /// Convert Prometheus registration failures into an explicit process-level
 /// startup/collection failure instead of a hidden panic.
 ///
