@@ -17,13 +17,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmake clang libclang-dev
       - name: Resolve the native quarantined compiler
         id: compiler
-        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@f721a6f55cd76e04fc33d2b8c3f275860940cd46 # main
+        uses: codeandsolder/ci-workflows/.github/actions/resolve-rust-toolchain@90570c900dd82063f22459ae01eaf7a6c05e22a7 # main
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Setup mandatory sccache
-        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@f721a6f55cd76e04fc33d2b8c3f275860940cd46 # main
+        uses: codeandsolder/ci-workflows/.github/actions/setup-sccache@90570c900dd82063f22459ae01eaf7a6c05e22a7 # main
         with:
           rust-toolchain: ${{ steps.compiler.outputs.channel }}
       - name: Build release binary
@@ -32,7 +32,7 @@ jobs:
           bash packaging/check-binary-linkage.sh target/release/rs-linux-exporter
       - name: Finalize mandatory sccache
         if: always()
-        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@f721a6f55cd76e04fc33d2b8c3f275860940cd46 # main
+        uses: codeandsolder/ci-workflows/.github/actions/finalize-sccache@90570c900dd82063f22459ae01eaf7a6c05e22a7 # main
       - name: Package binary and checksum
         run: |
           install -d dist
