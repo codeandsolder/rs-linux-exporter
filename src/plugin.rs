@@ -178,10 +178,7 @@ fn validate_metric(metric: &PluginMetric) -> Result<(), String> {
             return Err(format!("counter {:?} has a negative sample", metric.name));
         }
         for label in sample.labels.keys() {
-            if !valid_name(label)
-                || label.starts_with("__")
-                || matches!(label.as_str(), "_name_" | "_value_")
-            {
+            if !valid_name(label) || label.starts_with("__") {
                 return Err(format!(
                     "metric {:?} has invalid label {label:?}",
                     metric.name
@@ -841,13 +838,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_labels_reserved_for_json_exposition() {
+    fn accepts_valid_labels_without_json_exposition_restrictions() {
         for label in ["_name_", "_value_"] {
             let mut snapshot = snapshot();
             let _previous = snapshot.metrics[0].samples[0]
                 .labels
                 .insert(label.to_string(), "reserved".to_string());
-            assert!(validate_snapshot(&snapshot).is_err());
+            assert!(validate_snapshot(&snapshot).is_ok());
         }
     }
 

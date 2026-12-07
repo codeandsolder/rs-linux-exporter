@@ -3,20 +3,6 @@
   "source_file": "METRICS.md",
   "metrics": [
     {
-      "name": "metrics_requests_total",
-      "group": "Core",
-      "type": "Counter",
-      "description": "Total number of metrics endpoint requests",
-      "labels": []
-    },
-    {
-      "name": "metrics_requests_denied_total",
-      "group": "Core",
-      "type": "Counter",
-      "description": "Total number of metrics endpoint requests denied by authentication or ACL",
-      "labels": []
-    },
-    {
       "name": "node_scrape_collector_duration_seconds",
       "group": "Core",
       "type": "GaugeVec",
@@ -4949,8 +4935,6 @@
     {
       "name": "Core",
       "metrics": [
-        "metrics_requests_total",
-        "metrics_requests_denied_total",
         "node_scrape_collector_duration_seconds",
         "node_scrape_collector_success",
         "background_collector_refresh_in_progress",

@@ -28,8 +28,6 @@ If you add or edit sections for this file, keep these formatting rules or the
 
 | Metric | Type | Description |
 |---|---|---|
-| `metrics_requests_total` | Counter | Total number of metrics endpoint requests |
-| `metrics_requests_denied_total` | Counter | Total number of metrics endpoint requests denied by authentication or ACL |
 | `node_scrape_collector_duration_seconds` | GaugeVec | node_exporter-compatible duration of each enabled collector scrape |
 | `node_scrape_collector_success` | GaugeVec | node_exporter-compatible success state for each enabled collector (1 = success) |
 | `background_collector_refresh_in_progress` | GaugeVec | Whether a background collector refresh is in progress. |
@@ -62,7 +60,7 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `metrics_push_oldest_pending_age_seconds` | Gauge | Age of the oldest encoded RAM or persisted batch; zero when empty. |
 | `metrics_push_last_success_unixtime` | Gauge | Unix seconds of the most recent acknowledgement, or zero before one. |
 
-Available when active push is configured. The sender health observations are shared by both pull formats and the push sampler; counters are process-local.
+Sender health observations are included in push snapshots; counters are process-local.
 
 ## cgroup
 
