@@ -605,7 +605,7 @@ esac
         );
         assert_eq!(media.get_metric()[0].get_counter().get_value(), 4.0);
         metrics.reset();
-        assert!(registry.gather().is_empty());
+        assert_eq!(registry.gather().len(), 0);
     }
 
     #[test]
