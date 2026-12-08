@@ -1,24 +1,24 @@
 use crate::collection::CollectionReport;
 use crate::metric_support::RegisterMetricResultExt;
-use crate::metric_support::prometheus_u64;
+use crate::metric_support::{prometheus_u64, publish_absolute_integer};
 use crate::sysfs::{
     numbered_name, read_optional_number, read_optional_text, read_trimmed, scan_entries,
 };
-use prometheus::{GaugeVec, Registry};
+use prometheus::{GaugeVec, IntCounterVec, Registry};
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
 
 struct EdacMetrics {
     mc_info: GaugeVec,
-    mc_ce_count: GaugeVec,
-    mc_ue_count: GaugeVec,
-    mc_ce_noinfo_count: GaugeVec,
-    mc_ue_noinfo_count: GaugeVec,
+    mc_ce_count: IntCounterVec,
+    mc_ue_count: IntCounterVec,
+    mc_ce_noinfo_count: IntCounterVec,
+    mc_ue_noinfo_count: IntCounterVec,
     mc_size_mb: GaugeVec,
     mc_seconds_since_reset: GaugeVec,
-    dimm_ce_count: GaugeVec,
-    dimm_ue_count: GaugeVec,
+    dimm_ce_count: IntCounterVec,
+    dimm_ue_count: IntCounterVec,
     dimm_size_mb: GaugeVec,
 }
 
@@ -33,7 +33,7 @@ impl EdacMetrics {
             )
             .or_exit("edac_mc_info"),
 
-            mc_ce_count: prometheus::register_gauge_vec_with_registry!(
+            mc_ce_count: prometheus::register_int_counter_vec_with_registry!(
                 "edac_mc_correctable_errors_total",
                 "Total correctable memory errors on this controller",
                 &["controller"],
@@ -41,7 +41,7 @@ impl EdacMetrics {
             )
             .or_exit("edac_mc_correctable_errors_total"),
 
-            mc_ue_count: prometheus::register_gauge_vec_with_registry!(
+            mc_ue_count: prometheus::register_int_counter_vec_with_registry!(
                 "edac_mc_uncorrectable_errors_total",
                 "Total uncorrectable memory errors on this controller",
                 &["controller"],
@@ -49,7 +49,7 @@ impl EdacMetrics {
             )
             .or_exit("edac_mc_uncorrectable_errors_total"),
 
-            mc_ce_noinfo_count: prometheus::register_gauge_vec_with_registry!(
+            mc_ce_noinfo_count: prometheus::register_int_counter_vec_with_registry!(
                 "edac_mc_correctable_errors_noinfo_total",
                 "Correctable errors without DIMM slot info",
                 &["controller"],
@@ -57,7 +57,7 @@ impl EdacMetrics {
             )
             .or_exit("edac_mc_correctable_errors_noinfo_total"),
 
-            mc_ue_noinfo_count: prometheus::register_gauge_vec_with_registry!(
+            mc_ue_noinfo_count: prometheus::register_int_counter_vec_with_registry!(
                 "edac_mc_uncorrectable_errors_noinfo_total",
                 "Uncorrectable errors without DIMM slot info",
                 &["controller"],
@@ -81,7 +81,7 @@ impl EdacMetrics {
             )
             .or_exit("edac_mc_seconds_since_reset"),
 
-            dimm_ce_count: prometheus::register_gauge_vec_with_registry!(
+            dimm_ce_count: prometheus::register_int_counter_vec_with_registry!(
                 "edac_dimm_correctable_errors_total",
                 "Correctable errors on this DIMM",
                 &["controller", "dimm", "dimm_label"],
@@ -89,7 +89,7 @@ impl EdacMetrics {
             )
             .or_exit("edac_dimm_correctable_errors_total"),
 
-            dimm_ue_count: prometheus::register_gauge_vec_with_registry!(
+            dimm_ue_count: prometheus::register_int_counter_vec_with_registry!(
                 "edac_dimm_uncorrectable_errors_total",
                 "Uncorrectable errors on this DIMM",
                 &["controller", "dimm", "dimm_label"],
@@ -114,15 +114,27 @@ fn metrics() -> &'static EdacMetrics {
     EDAC_METRICS.get_or_init(|| EdacMetrics::new(prometheus::default_registry()))
 }
 
+enum NumericMetric<'a> {
+    Gauge(&'a GaugeVec),
+    Counter(&'a IntCounterVec),
+}
+
 fn publish_optional_values(
     path: &Path,
     labels: &[&str],
-    attributes: &[(&str, &GaugeVec)],
+    attributes: &[(&str, NumericMetric<'_>)],
     report: &mut CollectionReport,
 ) {
-    for &(attribute, metric) in attributes {
+    for (attribute, metric) in attributes {
         match read_optional_number::<u64>(&path.join(attribute)) {
-            Ok(Some(value)) => metric.with_label_values(labels).set(prometheus_u64(value)),
+            Ok(Some(value)) => match metric {
+                NumericMetric::Gauge(metric) => {
+                    metric.with_label_values(labels).set(prometheus_u64(value));
+                }
+                NumericMetric::Counter(metric) => {
+                    publish_absolute_integer(metric, labels, value, report);
+                }
+            },
             Ok(None) => {}
             Err(_) => report.record_error(),
         }
@@ -146,9 +158,15 @@ fn update_dimm(
         dimm_path,
         &[mc_name, dimm_name, dimm_label.trim()],
         &[
-            ("dimm_ce_count", &metrics.dimm_ce_count),
-            ("dimm_ue_count", &metrics.dimm_ue_count),
-            ("size", &metrics.dimm_size_mb),
+            (
+                "dimm_ce_count",
+                NumericMetric::Counter(&metrics.dimm_ce_count),
+            ),
+            (
+                "dimm_ue_count",
+                NumericMetric::Counter(&metrics.dimm_ue_count),
+            ),
+            ("size", NumericMetric::Gauge(&metrics.dimm_size_mb)),
         ],
         &mut report,
     );
@@ -175,12 +193,21 @@ fn update_memory_controller(
         mc_path,
         &[mc_name],
         &[
-            ("ce_count", &metrics.mc_ce_count),
-            ("ue_count", &metrics.mc_ue_count),
-            ("ce_noinfo_count", &metrics.mc_ce_noinfo_count),
-            ("ue_noinfo_count", &metrics.mc_ue_noinfo_count),
-            ("size_mb", &metrics.mc_size_mb),
-            ("seconds_since_reset", &metrics.mc_seconds_since_reset),
+            ("ce_count", NumericMetric::Counter(&metrics.mc_ce_count)),
+            ("ue_count", NumericMetric::Counter(&metrics.mc_ue_count)),
+            (
+                "ce_noinfo_count",
+                NumericMetric::Counter(&metrics.mc_ce_noinfo_count),
+            ),
+            (
+                "ue_noinfo_count",
+                NumericMetric::Counter(&metrics.mc_ue_noinfo_count),
+            ),
+            ("size_mb", NumericMetric::Gauge(&metrics.mc_size_mb)),
+            (
+                "seconds_since_reset",
+                NumericMetric::Gauge(&metrics.mc_seconds_since_reset),
+            ),
         ],
         &mut report,
     );
@@ -212,15 +239,19 @@ pub fn update_metrics() -> CollectionReport {
 fn update_metrics_from_path(metrics: &EdacMetrics, base: &Path) -> CollectionReport {
     for family in [
         &metrics.mc_info,
+        &metrics.mc_size_mb,
+        &metrics.mc_seconds_since_reset,
+        &metrics.dimm_size_mb,
+    ] {
+        family.reset();
+    }
+    for family in [
         &metrics.mc_ce_count,
         &metrics.mc_ue_count,
         &metrics.mc_ce_noinfo_count,
         &metrics.mc_ue_noinfo_count,
-        &metrics.mc_size_mb,
-        &metrics.mc_seconds_since_reset,
         &metrics.dimm_ce_count,
         &metrics.dimm_ue_count,
-        &metrics.dimm_size_mb,
     ] {
         family.reset();
     }
@@ -288,26 +319,27 @@ mod tests {
                 fs::write(path.join(file), value).unwrap();
             }
         }
-        let metrics = EdacMetrics::new(&Registry::new());
+        let registry = Registry::new();
+        let metrics = EdacMetrics::new(&registry);
         assert_eq!(
             update_metrics_from_path(&metrics, dir.path()).error_count(),
             1
         );
-        assert_eq!(metrics.mc_ce_count.with_label_values(&["mc7"]).get(), 13.0);
-        assert_eq!(metrics.mc_ue_count.with_label_values(&["mc7"]).get(), 2.0);
+        assert_eq!(metrics.mc_ce_count.with_label_values(&["mc7"]).get(), 13);
+        assert_eq!(metrics.mc_ue_count.with_label_values(&["mc7"]).get(), 2);
         assert_eq!(
             metrics
                 .dimm_ce_count
                 .with_label_values(&["mc7", "dimm2", "A1"])
                 .get(),
-            4.0
+            4
         );
         assert_eq!(
             metrics
                 .dimm_ue_count
                 .with_label_values(&["mc7", "rank3", "B1"])
                 .get(),
-            3.0
+            3
         );
         assert_eq!(
             metrics
@@ -315,6 +347,21 @@ mod tests {
                 .with_label_values(&["mc7", "rank3", "B1"])
                 .get(),
             16384.0
+        );
+        fs::write(mc.join("ce_count"), "1").unwrap();
+        assert_eq!(
+            update_metrics_from_path(&metrics, dir.path()).error_count(),
+            1
+        );
+        assert_eq!(metrics.mc_ce_count.with_label_values(&["mc7"]).get(), 1);
+        let families = registry.gather();
+        let correctable = families
+            .iter()
+            .find(|f| f.name() == "edac_mc_correctable_errors_total")
+            .unwrap();
+        assert_eq!(
+            correctable.get_field_type(),
+            prometheus::proto::MetricType::COUNTER
         );
         fs::remove_dir_all(mc).unwrap();
         assert!(update_metrics_from_path(&metrics, dir.path()).is_success());

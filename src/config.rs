@@ -1,16 +1,10 @@
-use ipnet::IpNet;
 use regex::Regex;
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
-use std::net::IpAddr;
-use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
-use std::str::FromStr;
-use subtle::ConstantTimeEq;
 
 /// Read relative to the working directory; the packaged unit sets
 /// WorkingDirectory=/etc/rs-linux-exporter.
@@ -111,10 +105,7 @@ impl Datasource {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConfigError {
-    InvalidAllowedIp(String),
-    InvalidBind(String),
     InvalidPluginSocket(String),
-    IncompleteTls,
     InvalidCgroupRoot(String),
     InvalidCgroupMaxUnits,
     InvalidSccacheTimeout,
@@ -139,6 +130,7 @@ pub enum ConfigError {
     InvalidPushSpillInterval,
     InvalidPushSpoolDir(String),
     InvalidPushSpoolMaxBytes,
+    MissingPushUrl,
     InvalidPushUrl(String),
     InvalidIpmiInterval,
     InvalidIpmiTimeout,
@@ -151,9 +143,6 @@ pub enum ConfigError {
 impl ConfigError {
     const fn static_message(&self) -> Option<&'static str> {
         match self {
-            Self::IncompleteTls => {
-                Some("tls_cert and tls_key must either both be configured or both be omitted")
-            }
             Self::InvalidCgroupMaxUnits => Some("cgroup_max_units must be greater than zero"),
             Self::InvalidSccacheTimeout => {
                 Some("sccache_timeout_ms must be between 10 and 60000 milliseconds")
@@ -182,6 +171,7 @@ impl ConfigError {
             Self::InvalidTailscalePingTimeout => {
                 Some("tailscale_ping_timeout_ms must be between 10 and 60000")
             }
+            Self::MissingPushUrl => Some("push_url is required"),
             Self::InvalidPushInterval => Some("push_interval_ms must be between 100 and 60000"),
             Self::InvalidPushTimeout => Some("push_timeout_ms must be between 100 and 60000"),
             Self::InvalidPushSpillInterval => {
@@ -208,16 +198,6 @@ impl ConfigError {
 
     fn fmt_parameterized(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidAllowedIp(value) => write!(
-                formatter,
-                "invalid allowed_ip entry {value:?}: expected an IP or CIDR"
-            ),
-            Self::InvalidBind(value) => {
-                write!(
-                    formatter,
-                    "invalid bind address {value:?}: expected IP:port"
-                )
-            }
             Self::InvalidPluginSocket(value) => write!(
                 formatter,
                 "invalid plugin_socket {value:?}: expected an absolute Unix socket path"
@@ -367,22 +347,6 @@ const SUBSYSTEM_CHECKS: &[SubsystemCheck] = &[
     },
 ];
 
-/// Converts an IPv4-mapped IPv6 address back to plain IPv4.
-///
-/// A dual-stack listener reports IPv4 clients as `::ffff:a.b.c.d`, which never
-/// matches an IPv4 CIDR in `allowed_ip` and would deny legitimate scrapes.
-fn unmap_ipv4(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
-        IpAddr::V4(v4) => IpAddr::V4(v4),
-    }
-}
-
-/// Compares equal-length secret byte strings in constant time.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && bool::from(a.ct_eq(b))
-}
-
 fn check_path_available(path: &Path, require_entries: bool) -> bool {
     if !path.exists() {
         return false;
@@ -479,15 +443,8 @@ pub struct AppConfig {
     pub tailscale_external_traceroute: bool,
     #[serde(default)]
     pub disabled_datasources: Vec<Datasource>,
-    pub allowed_ip: Vec<String>,
-    pub bind: String,
     pub plugin_socket: Option<String>,
-    pub log_denied_requests: bool,
-    pub log_404_requests: bool,
-    pub tls_cert: Option<String>,
-    pub tls_key: Option<String>,
-    pub auth_token: Option<String>,
-    pub push_url: Option<String>,
+    pub push_url: String,
     pub push_interval_ms: u64,
     pub push_timeout_ms: u64,
     pub push_spill_after_seconds: u64,
@@ -495,8 +452,6 @@ pub struct AppConfig {
     pub push_spool_max_bytes: u64,
     #[serde(skip)]
     disabled_set: HashSet<Datasource>,
-    #[serde(skip)]
-    allowed_metrics_nets: Vec<IpNet>,
 }
 
 impl Default for AppConfig {
@@ -545,58 +500,19 @@ impl Default for AppConfig {
             tailscale_probe_icmp: true,
             tailscale_external_traceroute: true,
             disabled_datasources: Vec::new(),
-            allowed_ip: vec!["127.0.0.0/8".to_string()],
-            bind: "127.0.0.1:9100".to_string(),
             plugin_socket: None,
-            log_denied_requests: true,
-            log_404_requests: false,
-            tls_cert: None,
-            tls_key: None,
-            auth_token: None,
-            push_url: None,
+            push_url: String::new(),
             push_interval_ms: 1_000,
             push_timeout_ms: 1_000,
             push_spill_after_seconds: 10,
             push_spool_dir: "/var/lib/rs-linux-exporter/spool".to_string(),
             push_spool_max_bytes: 10 * 1024 * 1024,
             disabled_set: HashSet::new(),
-            allowed_metrics_nets: Vec::new(),
         }
     }
 }
 
 impl AppConfig {
-    pub fn bind_addr(&self) -> Result<SocketAddr, ConfigError> {
-        self.bind
-            .parse()
-            .map_err(|_| ConfigError::InvalidBind(self.bind.clone()))
-    }
-
-    pub fn tls_config(&self) -> Result<Option<(&str, &str)>, ConfigError> {
-        match (&self.tls_cert, &self.tls_key) {
-            (Some(cert), Some(key)) => Ok(Some((cert, key))),
-            (None, None) => Ok(None),
-            _ => Err(ConfigError::IncompleteTls),
-        }
-    }
-
-    pub fn is_token_valid(&self, token: Option<&str>) -> bool {
-        match (&self.auth_token, token) {
-            (Some(expected), Some(provided)) => {
-                constant_time_eq(expected.as_bytes(), provided.as_bytes())
-            }
-            (Some(_), None) => false,
-            (None, _) => true, // No token configured, allow all
-        }
-    }
-
-    pub fn is_metrics_ip_allowed(&self, ip: IpAddr) -> bool {
-        let ip = unmap_ipv4(ip);
-        self.allowed_metrics_nets
-            .iter()
-            .any(|net| net.contains(&ip))
-    }
-
     pub fn is_datasource_enabled(&self, datasource: Datasource) -> bool {
         !self.disabled_set.contains(&datasource)
     }
@@ -753,11 +669,12 @@ impl AppConfig {
     }
 
     fn validate_push_settings(&self) -> Result<(), ConfigError> {
-        let Some(url) = self.push_url.as_deref() else {
-            return Ok(());
-        };
+        let url = &self.push_url;
+        if url.is_empty() {
+            return Err(ConfigError::MissingPushUrl);
+        }
         if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(ConfigError::InvalidPushUrl(url.to_string()));
+            return Err(ConfigError::InvalidPushUrl(url.clone()));
         }
         if !(100..=60_000).contains(&self.push_interval_ms) {
             return Err(ConfigError::InvalidPushInterval);
@@ -780,26 +697,8 @@ impl AppConfig {
         Ok(())
     }
 
-    fn build_allowed_metrics_nets(&mut self) -> Result<(), ConfigError> {
-        let mut nets = Vec::new();
-        for entry in &self.allowed_ip {
-            // Try parsing as CIDR first, then as single IP
-            if let Ok(net) = IpNet::from_str(entry) {
-                nets.push(net);
-            } else if let Ok(ip) = entry.parse::<IpAddr>() {
-                // Single IP without prefix - convert to /32 (IPv4) or /128 (IPv6)
-                nets.push(IpNet::from(ip));
-            } else {
-                return Err(ConfigError::InvalidAllowedIp(entry.clone()));
-            }
-        }
-        self.allowed_metrics_nets = nets;
-        Ok(())
-    }
-
     fn validate(&mut self) -> Result<(), ConfigError> {
         self.build_disabled_set();
-        self.build_allowed_metrics_nets()?;
         self.validate_cgroup_settings()?;
         self.validate_sccache_settings()?;
         self.validate_ntp_settings()?;
@@ -816,17 +715,12 @@ impl AppConfig {
                 return Err(ConfigError::InvalidPluginSocket(path.display().to_string()));
             }
         }
-        let _ = self.bind_addr()?;
-        let _ = self.tls_config()?;
         Ok(())
     }
 
     pub fn load() -> Self {
-        // A config that exists but cannot be used must not be silently replaced
-        // by the defaults: that would drop auth_token and the operator's
-        // allowed_ip list while the exporter carried on serving metrics.
         let mut config = match fs::read_to_string(CONFIG_PATH) {
-            Ok(contents) => match toml::from_str(&contents) {
+            Ok(contents) => match toml::from_str::<Self>(&contents) {
                 Ok(config) => config,
                 Err(err) => {
                     eprintln!("Failed to parse {CONFIG_PATH}: {err}");
@@ -834,13 +728,6 @@ impl AppConfig {
                     std::process::exit(1);
                 }
             },
-            Err(err) if err.kind() == ErrorKind::NotFound => {
-                eprintln!(
-                    "No {CONFIG_PATH} in the working directory, using defaults \
-                     (bind 127.0.0.1:9100, allowed_ip 127.0.0.0/8, no auth token)."
-                );
-                Self::default()
-            }
             Err(err) => {
                 eprintln!("Failed to read {CONFIG_PATH}: {err}");
                 eprintln!("Refusing to start with default settings; fix the config file.");
@@ -1258,6 +1145,7 @@ mod tests {
     fn plugin_socket_must_be_absolute() {
         let mut invalid = AppConfig {
             plugin_socket: Some("plugins.sock".to_string()),
+            push_url: "http://example.invalid/import".to_owned(),
             ..Default::default()
         };
         assert!(matches!(
@@ -1348,48 +1236,6 @@ mod tests {
     }
 
     #[test]
-    fn test_allowed_ip_matches_ip() {
-        let mut config = AppConfig {
-            allowed_ip: vec!["10.0.0.0/8".to_string()],
-            ..Default::default()
-        };
-        config.build_allowed_metrics_nets().expect("valid test ACL");
-
-        let allowed_ip: IpAddr = "10.1.2.3".parse().unwrap();
-        let denied_ip: IpAddr = "192.168.1.10".parse().unwrap();
-        assert!(config.is_metrics_ip_allowed(allowed_ip));
-        assert!(!config.is_metrics_ip_allowed(denied_ip));
-    }
-
-    #[test]
-    fn test_allowed_ip_matches_ipv4_mapped_ipv6() {
-        let mut config = AppConfig {
-            allowed_ip: vec!["127.0.0.0/8".to_string()],
-            ..Default::default()
-        };
-        config.build_allowed_metrics_nets().expect("valid test ACL");
-
-        // What a dual-stack listener reports for a loopback IPv4 client.
-        let mapped: IpAddr = "::ffff:127.0.0.1".parse().unwrap();
-        assert!(config.is_metrics_ip_allowed(mapped));
-
-        let mapped_denied: IpAddr = "::ffff:10.1.2.3".parse().unwrap();
-        assert!(!config.is_metrics_ip_allowed(mapped_denied));
-    }
-
-    #[test]
-    fn test_allowed_ip_still_matches_real_ipv6() {
-        let mut config = AppConfig {
-            allowed_ip: vec!["fd00::/8".to_string()],
-            ..Default::default()
-        };
-        config.build_allowed_metrics_nets().expect("valid test ACL");
-
-        assert!(config.is_metrics_ip_allowed("fd00::1".parse().unwrap()));
-        assert!(!config.is_metrics_ip_allowed("2001:db8::1".parse().unwrap()));
-    }
-
-    #[test]
     fn legacy_cpufreq_datasource_name_remains_accepted() {
         let mut config = toml::from_str::<AppConfig>(r#"disabled_datasources = ["cpufreq"]"#)
             .expect("existing cpufreq spelling must remain valid");
@@ -1415,84 +1261,21 @@ mod tests {
     }
 
     #[test]
-    fn invalid_allowed_ip_is_rejected() {
-        let mut config = AppConfig {
-            allowed_ip: vec!["not-an-ip".to_string()],
-            ..Default::default()
-        };
-        assert_eq!(
-            config.build_allowed_metrics_nets(),
-            Err(ConfigError::InvalidAllowedIp("not-an-ip".to_string()))
-        );
-    }
-
-    #[test]
-    fn invalid_bind_is_rejected() {
-        let config = AppConfig {
-            bind: "localhost:9100".to_string(),
-            ..Default::default()
-        };
-        assert_eq!(
-            config.bind_addr(),
-            Err(ConfigError::InvalidBind("localhost:9100".to_string()))
-        );
-    }
-
-    #[test]
-    fn incomplete_tls_is_rejected() {
-        let cert_only = AppConfig {
-            tls_cert: Some("cert.pem".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(cert_only.tls_config(), Err(ConfigError::IncompleteTls));
-
-        let key_only = AppConfig {
-            tls_key: Some("key.pem".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(key_only.tls_config(), Err(ConfigError::IncompleteTls));
-    }
-
-    #[test]
-    fn complete_tls_pair_is_accepted() {
-        let config = AppConfig {
-            tls_cert: Some("cert.pem".to_string()),
-            tls_key: Some("key.pem".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(config.tls_config(), Ok(Some(("cert.pem", "key.pem"))));
-    }
-
-    #[test]
-    fn test_token_validation_no_token_configured() {
-        let config = AppConfig::default();
-        // When no token is configured, all requests should be allowed
-        assert!(config.is_token_valid(None));
-        assert!(config.is_token_valid(Some("any-token")));
-    }
-
-    #[test]
-    fn test_constant_time_eq() {
-        assert!(constant_time_eq(b"", b""));
-        assert!(constant_time_eq(b"secret", b"secret"));
-        assert!(!constant_time_eq(b"secret", b"secreT"));
-        // Differs only in the first byte, and only in the last.
-        assert!(!constant_time_eq(b"secret", b"Secret"));
-        assert!(!constant_time_eq(b"secret", b"secrets"));
-        assert!(!constant_time_eq(b"secret", b""));
-    }
-
-    #[test]
-    fn test_token_validation_with_token_configured() {
-        let config = AppConfig {
-            auth_token: Some("secret-token".to_string()),
-            ..Default::default()
-        };
-        // Correct token should be allowed
-        assert!(config.is_token_valid(Some("secret-token")));
-        // Wrong token should be denied
-        assert!(!config.is_token_valid(Some("wrong-token")));
-        // No token should be denied
-        assert!(!config.is_token_valid(None));
+    fn push_destination_is_required_and_pull_keys_are_rejected() {
+        let mut config = AppConfig::default();
+        assert_eq!(config.validate(), Err(ConfigError::MissingPushUrl));
+        config.push_url = "https://example.invalid/import".to_owned();
+        assert!(config.validate().is_ok());
+        for obsolete in [
+            r#"bind = "127.0.0.1:9100""#,
+            r#"allowed_ip = ["127.0.0.1"]"#,
+            r#"auth_token = "token""#,
+            r#"tls_cert = "cert.pem""#,
+            r#"tls_key = "key.pem""#,
+            "log_denied_requests = true",
+            "log_404_requests = false",
+        ] {
+            assert!(toml::from_str::<AppConfig>(obsolete).is_err());
+        }
     }
 }

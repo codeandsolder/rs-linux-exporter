@@ -220,7 +220,9 @@ mod tests {
     #[test]
     fn named_directory_distinguishes_absence_and_failed_discovery() {
         use std::os::unix::ffi::OsStringExt;
-        let dir = TempDir::new().unwrap();
+        // Linux tmpfs accepts arbitrary non-NUL filename bytes, unlike ZFS
+        // datasets with utf8only=on. Exercise real directory enumeration.
+        let dir = TempDir::new_in("/dev/shm").unwrap();
         let absent = dir.path().join("absent");
         let visit = |_: &str, _: &Path, _: &mut CollectionReport| panic!("unexpected entry");
         assert!(

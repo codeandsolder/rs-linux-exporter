@@ -494,9 +494,9 @@ mod tests {
         let counter = schema
             .metrics
             .iter()
-            .find(|m| m.name == "metrics_requests_total")
+            .find(|m| m.name == "metrics_push_attempts_total")
             .ok_or_else(|| invalid("counter"))?;
-        let result = panel("requests", &[counter], &opts, "test");
+        let result = panel("push attempts", &[counter], &opts, "test");
         assert!(
             result["targets"][0]["expr"]
                 .as_str()

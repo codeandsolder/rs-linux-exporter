@@ -28,8 +28,6 @@ If you add or edit sections for this file, keep these formatting rules or the
 
 | Metric | Type | Description |
 |---|---|---|
-| `metrics_requests_total` | Counter | Total number of metrics endpoint requests |
-| `metrics_requests_denied_total` | Counter | Total number of metrics endpoint requests denied by authentication or ACL |
 | `node_scrape_collector_duration_seconds` | GaugeVec | node_exporter-compatible duration of each enabled collector scrape |
 | `node_scrape_collector_success` | GaugeVec | node_exporter-compatible success state for each enabled collector (1 = success) |
 | `background_collector_refresh_in_progress` | GaugeVec | Whether a background collector refresh is in progress. |
@@ -62,7 +60,7 @@ If you add or edit sections for this file, keep these formatting rules or the
 | `metrics_push_oldest_pending_age_seconds` | Gauge | Age of the oldest encoded RAM or persisted batch; zero when empty. |
 | `metrics_push_last_success_unixtime` | Gauge | Unix seconds of the most recent acknowledgement, or zero before one. |
 
-Available when active push is configured. The sender health observations are shared by both pull formats and the push sampler; counters are process-local.
+Sender health observations are included in push snapshots; counters are process-local.
 
 ## cgroup
 
@@ -181,11 +179,11 @@ The datasource follows `/proc/net/rpc/nfsd` dynamically with the same healthy/no
 | `smart_status_passed` | GaugeVec | Whether the device SMART health assessment passed. |
 | `smart_temperature_celsius` | GaugeVec | Current SMART-reported device temperature. |
 | `smart_power_on_hours` | GaugeVec | SMART-reported power-on hours. |
-| `smart_power_cycles_total` | GaugeVec | SMART-reported power-cycle count. |
+| `smart_power_cycles_total` | IntCounterVec | SMART-reported power-cycle count. |
 | `smart_percentage_used` | GaugeVec | NVMe endurance percentage used. |
 | `smart_available_spare_ratio` | GaugeVec | NVMe available spare as a ratio from 0 to 1. |
-| `smart_unsafe_shutdowns_total` | GaugeVec | NVMe unsafe shutdown count. |
-| `smart_media_errors_total` | GaugeVec | NVMe media/data integrity error count. |
+| `smart_unsafe_shutdowns_total` | IntCounterVec | NVMe unsafe shutdown count. |
+| `smart_media_errors_total` | IntCounterVec | NVMe media/data integrity error count. |
 | `smart_attribute_raw` | GaugeVec | Raw ATA SMART attribute value. |
 | `smart_attribute_value` | GaugeVec | Normalized ATA SMART attribute value. |
 | `smart_attribute_worst` | GaugeVec | Worst normalized ATA SMART attribute value. |
@@ -361,10 +359,12 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `uptime_idle_seconds` | Gauge | Sum of idle time across all CPUs in seconds |
 | `load_average` | GaugeVec | System load averages |
 | `load_processes` | GaugeVec | Runnable and total scheduling entities from /proc/loadavg |
-| `cpu_seconds_total` | GaugeVec | CPU time spent in seconds |
-| `cpu_context_switches_total` | Gauge | Number of context switches since boot |
+| `cpu_seconds_total` | CounterVec | CPU time spent in seconds |
+| `cpu_guest_seconds_total` | CounterVec | Guest CPU time in seconds, already included in the primary user and nice CPU counters |
+| `cpu_iowait_seconds` | GaugeVec | Raw CPU I/O wait time in seconds; the Linux kernel may decrease this value |
+| `cpu_context_switches_total` | IntCounterVec | Number of context switches since boot |
 | `cpu_boot_time_seconds` | Gauge | Boot time, in seconds since the epoch |
-| `processes_forked_total` | Gauge | Number of forks since boot |
+| `processes_forked_total` | IntCounterVec | Number of forks since boot |
 | `processes_running` | Gauge | Number of processes currently runnable |
 | `processes_blocked` | Gauge | Number of processes blocked waiting for I/O |
 | `meminfo` | GaugeVec | Raw values from /proc/meminfo (bytes unless otherwise noted) |
@@ -378,7 +378,7 @@ Plugin-provided metric names are dynamic and therefore are not enumerated in thi
 | `snmp` | GaugeVec | SNMP counters from /proc/net/snmp |
 | `netstat` | GaugeVec | Extended netstat counters from /proc/net/netstat |
 
-CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after hotplug. Values are raw /proc/stat times in seconds; Linux includes guest time in user and guest_nice in nice, so do not sum all modes to compute CPU utilization.
+CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after hotplug. Values are raw /proc/stat times in seconds. Guest execution is already included in user/nice, so guest and guest_nice appear only in the separate `cpu_guest_seconds_total` family and are not double-counted when summing primary CPU modes. Total accounted time also includes I/O wait, reported separately. `cpu_iowait_seconds` is a separate gauge because Linux explicitly permits iowait to decrease; do not apply counter-reset-aware rate calculations to it. CPU/context-switch/fork counters preserve absolute kernel values and source resets; missing or failed stat snapshots omit counter samples.
 
 ## cpufreq
 
@@ -397,14 +397,14 @@ CPU labels preserve the kernel's actual CPU numbers, including sparse IDs after 
 | Metric | Type | Description |
 |---|---|---|
 | `edac_mc_info` | GaugeVec | Memory controller information |
-| `edac_mc_correctable_errors_total` | GaugeVec | Total correctable memory errors on this controller |
-| `edac_mc_uncorrectable_errors_total` | GaugeVec | Total uncorrectable memory errors on this controller |
-| `edac_mc_correctable_errors_noinfo_total` | GaugeVec | Correctable errors without DIMM slot info |
-| `edac_mc_uncorrectable_errors_noinfo_total` | GaugeVec | Uncorrectable errors without DIMM slot info |
+| `edac_mc_correctable_errors_total` | IntCounterVec | Total correctable memory errors on this controller |
+| `edac_mc_uncorrectable_errors_total` | IntCounterVec | Total uncorrectable memory errors on this controller |
+| `edac_mc_correctable_errors_noinfo_total` | IntCounterVec | Correctable errors without DIMM slot info |
+| `edac_mc_uncorrectable_errors_noinfo_total` | IntCounterVec | Uncorrectable errors without DIMM slot info |
 | `edac_mc_size_mb` | GaugeVec | Total memory managed by this controller in MB |
 | `edac_mc_seconds_since_reset` | GaugeVec | Seconds since error counters were reset |
-| `edac_dimm_correctable_errors_total` | GaugeVec | Correctable errors on this DIMM |
-| `edac_dimm_uncorrectable_errors_total` | GaugeVec | Uncorrectable errors on this DIMM |
+| `edac_dimm_correctable_errors_total` | IntCounterVec | Correctable errors on this DIMM |
+| `edac_dimm_uncorrectable_errors_total` | IntCounterVec | Uncorrectable errors on this DIMM |
 | `edac_dimm_size_mb` | GaugeVec | DIMM size in MB |
 
 ## filesystems
@@ -574,7 +574,7 @@ Array state and geometry are read from the kernel's /sys/block device md directo
 |---|---|---|
 | `host_boot_id_info` | GaugeVec | Current Linux boot ID. |
 | `rs_linux_exporter_build_info` | GaugeVec | rs-linux-exporter build information. |
-| `host_package_database_timestamp_seconds` | GaugeVec | Modification timestamp of the host package database. |
+| `host_package_database_timestamp_seconds` | IntGaugeVec | Modification timestamp of the host package database. |
 
 ## wireless
 
@@ -690,6 +690,10 @@ cargo run --locked -p rs-linux-exporter-metrics-tool -- grafana --all --dashboar
 ### load_processes labels: `kind`
 
 ### cpu_seconds_total labels: `cpu`, `mode`
+
+### cpu_guest_seconds_total labels: `cpu`, `mode`
+
+### cpu_iowait_seconds labels: `cpu`
 
 ### meminfo labels: `field`
 
@@ -1122,10 +1126,12 @@ The exporter also exposes a future/unknown systemd active state as an additive o
 - `nice`
 - `system`
 - `idle`
-- `iowait`
 - `irq`
 - `softirq`
 - `steal`
+
+`cpu_guest_seconds_total` label values (`mode`):
+
 - `guest`
 - `guest_nice`
 

@@ -4,7 +4,8 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
 WorkingDirectory=/etc/rs-linux-exporter
 ExecStart=/usr/bin/rs-linux-exporter
 Restart=on-failure
@@ -20,10 +21,10 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 
-# Read protected telemetry/socket paths, bind configured ports, query conntrack
+# Read protected telemetry/socket paths, query conntrack
 # and send ICMP probes, and read ATA/NVMe SMART and IPMI devices. NVMe admin
 # ioctls require CAP_SYS_ADMIN on supported kernels; block mount syscalls below.
-CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_BIND_SERVICE CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_RAWIO CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_RAWIO CAP_SYS_ADMIN
 NoNewPrivileges=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

@@ -278,15 +278,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "futures-channel"
-version = "0.3.34"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f9e3d69d39e4862ffed03ed071a76f9a13ba1d9109d355b0f0aa6b15e393c4"
-dependencies = [
- "futures-core",
-]
-
-[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -350,25 +341,6 @@ name = "glob"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
-
-[[package]]
-name = "h2"
-version = "0.4.21"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b634322c4924093fe6a6e05ecbe5717cd3c6014934455f4ae8e5cf14ba3264a8"
-dependencies = [
- "atomic-waker",
- "bytes",
- "fnv",
- "futures-core",
- "futures-sink",
- "http",
- "indexmap",
- "slab",
- "tokio",
- "tokio-util",
- "tracing",
-]
 
 [[package]]
 name = "hashbrown"
@@ -438,9 +410,7 @@ checksum = "229c6ff5584df4c6becbfe00567128bac768c8cd32ebc8a8366bd81ed072e8f3"
 dependencies = [
  "atomic-waker",
  "bytes",
- "futures-channel",
  "futures-core",
- "h2",
  "http",
  "http-body",
  "httparse",
@@ -449,7 +419,6 @@ dependencies = [
  "pin-project-lite",
  "smallvec",
  "tokio",
- "want",
 ]
 
 [[package]]
@@ -937,7 +906,7 @@ dependencies = [
 [[package]]
 name = "prometheus"
 version = "0.14.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fprometheus-text#c9b6d1e5e7f6f1d0ea9b24805bd66f62427e9ffb"
+source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Fprometheus-text#4608bed6d08e4d89a72d376cb314857f64533de9"
 dependencies = [
  "cfg-if",
  "fnv",
@@ -1004,7 +973,6 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "rs-linux-exporter"
 version = "0.1.16"
 dependencies = [
- "btls",
  "bytes",
  "etc-os-release",
  "flate2",
@@ -1013,7 +981,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "ipmi-rs",
- "ipnet",
  "jiff",
  "lurkmoar",
  "netlink-bindings",
@@ -1024,10 +991,8 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "subtle",
  "tempfile",
  "tokio",
- "tokio-btls",
  "toml",
  "wait-timeout",
  "zbus_systemd",
@@ -1257,12 +1222,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
-name = "subtle"
-version = "2.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
-
-[[package]]
 name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1411,7 +1370,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "libc",
  "pin-project-lite",
  "tokio",
 ]
@@ -1922,8 +1880,3 @@ dependencies = [
  "futures-core",
  "futures-io",
 ]
-
-[[patch.unused]]
-name = "rtime-clock"
-version = "0.16.0"
-source = "git+https://github.com/codeandsolder/cargo-patches.git?branch=generated%2Frtime-clock#47738b14b88b7e269af4725574e04ae2c353c65c"

@@ -6,7 +6,7 @@ use crate::runtime::debug_enabled;
 use procfs::net::{TcpState, UdpState};
 use procfs::prelude::Current;
 use procfs::{LoadAverage, Meminfo, Uptime};
-use prometheus::{Gauge, GaugeVec};
+use prometheus::{CounterVec, Gauge, GaugeVec, IntCounterVec, Registry};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
@@ -18,10 +18,12 @@ struct ProcfsMetrics {
     uptime_idle_seconds: Gauge,
     load_average: GaugeVec,
     load_processes: GaugeVec,
-    cpu_seconds_total: GaugeVec,
-    cpu_context_switches_total: Gauge,
+    cpu_seconds_total: CounterVec,
+    cpu_guest_seconds_total: CounterVec,
+    cpu_iowait_seconds: GaugeVec,
+    cpu_context_switches_total: IntCounterVec,
     cpu_boot_time_seconds: Gauge,
-    processes_forked_total: Gauge,
+    processes_forked_total: IntCounterVec,
     processes_running: Gauge,
     processes_blocked: Gauge,
     meminfo: GaugeVec,
@@ -41,119 +43,155 @@ impl ProcfsMetrics {
         clippy::too_many_lines,
         reason = "flat Prometheus descriptor registration is easier to audit as one table"
     )]
-    fn new() -> Self {
+    fn new(registry: &Registry) -> Self {
         Self {
-            uptime_seconds: prometheus::register_gauge!(
+            uptime_seconds: prometheus::register_gauge_with_registry!(
                 "uptime_seconds",
-                "System uptime in seconds"
+                "System uptime in seconds",
+                registry
             )
             .or_exit("uptime_seconds"),
-            uptime_idle_seconds: prometheus::register_gauge!(
+            uptime_idle_seconds: prometheus::register_gauge_with_registry!(
                 "uptime_idle_seconds",
-                "Sum of idle time across all CPUs in seconds"
+                "Sum of idle time across all CPUs in seconds",
+                registry
             )
             .or_exit("uptime_idle_seconds"),
-            load_average: prometheus::register_gauge_vec!(
+            load_average: prometheus::register_gauge_vec_with_registry!(
                 "load_average",
                 "System load averages",
-                &["interval"]
+                &["interval"],
+                registry
             )
             .or_exit("load_average"),
-            load_processes: prometheus::register_gauge_vec!(
+            load_processes: prometheus::register_gauge_vec_with_registry!(
                 "load_processes",
                 "Runnable and total scheduling entities from /proc/loadavg",
-                &["kind"]
+                &["kind"],
+                registry
             )
             .or_exit("load_processes"),
-            cpu_seconds_total: prometheus::register_gauge_vec!(
+            cpu_seconds_total: prometheus::register_counter_vec_with_registry!(
                 "cpu_seconds_total",
                 "CPU time spent in seconds",
-                &["cpu", "mode"]
+                &["cpu", "mode"],
+                registry
             )
             .or_exit("cpu_seconds_total"),
-            cpu_context_switches_total: prometheus::register_gauge!(
+            cpu_guest_seconds_total: prometheus::register_counter_vec_with_registry!(
+                "cpu_guest_seconds_total",
+                "Guest CPU time in seconds, already included in the primary user and nice CPU counters",
+                &["cpu", "mode"],
+                registry
+            )
+            .or_exit("cpu_guest_seconds_total"),
+            cpu_iowait_seconds: prometheus::register_gauge_vec_with_registry!(
+                "cpu_iowait_seconds",
+                "Raw CPU I/O wait time in seconds; the Linux kernel may decrease this value",
+                &["cpu"],
+                registry
+            )
+            .or_exit("cpu_iowait_seconds"),
+            cpu_context_switches_total: prometheus::register_int_counter_vec_with_registry!(
                 "cpu_context_switches_total",
-                "Number of context switches since boot"
+                "Number of context switches since boot",
+                &[],
+                registry
             )
             .or_exit("cpu_context_switches_total"),
-            cpu_boot_time_seconds: prometheus::register_gauge!(
+            cpu_boot_time_seconds: prometheus::register_gauge_with_registry!(
                 "cpu_boot_time_seconds",
-                "Boot time, in seconds since the epoch"
+                "Boot time, in seconds since the epoch",
+                registry
             )
             .or_exit("cpu_boot_time_seconds"),
-            processes_forked_total: prometheus::register_gauge!(
+            processes_forked_total: prometheus::register_int_counter_vec_with_registry!(
                 "processes_forked_total",
-                "Number of forks since boot"
+                "Number of forks since boot",
+                &[],
+                registry
             )
             .or_exit("processes_forked_total"),
-            processes_running: prometheus::register_gauge!(
+            processes_running: prometheus::register_gauge_with_registry!(
                 "processes_running",
-                "Number of processes currently runnable"
+                "Number of processes currently runnable",
+                registry
             )
             .or_exit("processes_running"),
-            processes_blocked: prometheus::register_gauge!(
+            processes_blocked: prometheus::register_gauge_with_registry!(
                 "processes_blocked",
-                "Number of processes blocked waiting for I/O"
+                "Number of processes blocked waiting for I/O",
+                registry
             )
             .or_exit("processes_blocked"),
-            meminfo: prometheus::register_gauge_vec!(
+            meminfo: prometheus::register_gauge_vec_with_registry!(
                 "meminfo",
                 "Raw values from /proc/meminfo (bytes unless otherwise noted)",
-                &["field"]
+                &["field"],
+                registry
             )
             .or_exit("meminfo"),
-            vmstat: prometheus::register_gauge_vec!(
+            vmstat: prometheus::register_gauge_vec_with_registry!(
                 "vmstat",
                 "Raw values from /proc/vmstat",
-                &["field"]
+                &["field"],
+                registry
             )
             .or_exit("vmstat"),
-            diskstats: prometheus::register_gauge_vec!(
+            diskstats: prometheus::register_gauge_vec_with_registry!(
                 "diskstats",
                 "Raw disk statistics from /proc/diskstats",
-                &["device", "field"]
+                &["device", "field"],
+                registry
             )
             .or_exit("diskstats"),
-            netdev: prometheus::register_gauge_vec!(
+            netdev: prometheus::register_gauge_vec_with_registry!(
                 "netdev",
                 "Raw network device stats from /proc/net/dev",
-                &["interface", "field"]
+                &["interface", "field"],
+                registry
             )
             .or_exit("netdev"),
-            tcp_sockets: prometheus::register_gauge_vec!(
+            tcp_sockets: prometheus::register_gauge_vec_with_registry!(
                 "tcp_sockets",
                 "TCP socket counts by state from /proc/net/tcp",
-                &["state"]
+                &["state"],
+                registry
             )
             .or_exit("tcp_sockets"),
-            udp_sockets: prometheus::register_gauge_vec!(
+            udp_sockets: prometheus::register_gauge_vec_with_registry!(
                 "udp_sockets",
                 "UDP socket counts by state from /proc/net/udp",
-                &["state"]
+                &["state"],
+                registry
             )
             .or_exit("udp_sockets"),
-            udp_queues: prometheus::register_gauge_vec!(
+            udp_queues: prometheus::register_gauge_vec_with_registry!(
                 "udp_queues",
                 "Number of queued UDP datagram bytes in the kernel.",
-                &["queue", "ip"]
+                &["queue", "ip"],
+                registry
             )
             .or_exit("udp_queues"),
-            arp_entries: prometheus::register_gauge_vec!(
+            arp_entries: prometheus::register_gauge_vec_with_registry!(
                 "arp_entries",
                 "ARP table entries by device from /proc/net/arp",
-                &["device"]
+                &["device"],
+                registry
             )
             .or_exit("arp_entries"),
-            snmp: prometheus::register_gauge_vec!(
+            snmp: prometheus::register_gauge_vec_with_registry!(
                 "snmp",
                 "SNMP counters from /proc/net/snmp",
-                &["field"]
+                &["field"],
+                registry
             )
             .or_exit("snmp"),
-            netstat: prometheus::register_gauge_vec!(
+            netstat: prometheus::register_gauge_vec_with_registry!(
                 "netstat",
                 "Extended netstat counters from /proc/net/netstat",
-                &["field"]
+                &["field"],
+                registry
             )
             .or_exit("netstat"),
         }
@@ -163,6 +201,10 @@ impl ProcfsMetrics {
         self.load_average.reset();
         self.load_processes.reset();
         self.cpu_seconds_total.reset();
+        self.cpu_guest_seconds_total.reset();
+        self.cpu_iowait_seconds.reset();
+        self.cpu_context_switches_total.reset();
+        self.processes_forked_total.reset();
         self.meminfo.reset();
         self.vmstat.reset();
         self.diskstats.reset();
@@ -179,7 +221,7 @@ impl ProcfsMetrics {
 static PROCFS_METRICS: OnceLock<ProcfsMetrics> = OnceLock::new();
 
 fn metrics() -> &'static ProcfsMetrics {
-    PROCFS_METRICS.get_or_init(ProcfsMetrics::new)
+    PROCFS_METRICS.get_or_init(|| ProcfsMetrics::new(prometheus::default_registry()))
 }
 
 const CPU_MODES: [&str; 10] = [
@@ -286,16 +328,38 @@ fn parse_kernel_stats(contents: &str) -> Result<KernelSnapshot<'_>, String> {
     })
 }
 
-fn set_cpu_time(metrics: &GaugeVec, cpu: &CpuTimes<'_>, ticks_per_second: f64) {
+fn set_cpu_time(
+    counters: &CounterVec,
+    guest: &CounterVec,
+    iowait: &GaugeVec,
+    cpu: &CpuTimes<'_>,
+    ticks_per_second: f64,
+) -> Result<(), prometheus::Error> {
     for (mode, ticks) in CPU_MODES.into_iter().zip(cpu.ticks) {
         if let Some(ticks) = ticks {
             // Convert at the exposition boundary: integer milliseconds per
             // tick would truncate non-divisor frequencies or overflow.
-            metrics
-                .with_label_values(&[cpu.label, mode])
-                .set(prometheus_u64(ticks) / ticks_per_second);
+            let seconds = prometheus_u64(ticks) / ticks_per_second;
+            match mode {
+                "iowait" => {
+                    // Linux explicitly permits iowait to decrease.
+                    iowait.with_label_values(&[cpu.label]).set(seconds);
+                }
+                "guest" | "guest_nice" => {
+                    // This is a subset of the kernel's user/nice time. Keep
+                    // the original counters rather than subtracting two
+                    // independently rounded cumulative observations.
+                    guest
+                        .with_label_values(&[cpu.label, mode])
+                        .set_absolute(seconds)?;
+                }
+                _ => counters
+                    .with_label_values(&[cpu.label, mode])
+                    .set_absolute(seconds)?,
+            }
         }
     }
+    Ok(())
 }
 
 fn set_meminfo_value(metrics: &GaugeVec, name: &str, value: u64) {
@@ -388,26 +452,39 @@ fn update_meminfo(metrics: &ProcfsMetrics, meminfo: &Meminfo) {
     set_meminfo_optional(&metrics.meminfo, "z_swapped", meminfo.z_swapped);
 }
 
-fn update_kernel_stats(metrics: &ProcfsMetrics, stats: &KernelSnapshot<'_>, ticks_per_second: u64) {
+fn update_kernel_stats(
+    metrics: &ProcfsMetrics,
+    stats: &KernelSnapshot<'_>,
+    ticks_per_second: u64,
+) -> Result<(), prometheus::Error> {
     let ticks_per_second = prometheus_u64(ticks_per_second);
     for cpu in &stats.cpus {
-        set_cpu_time(&metrics.cpu_seconds_total, cpu, ticks_per_second);
+        set_cpu_time(
+            &metrics.cpu_seconds_total,
+            &metrics.cpu_guest_seconds_total,
+            &metrics.cpu_iowait_seconds,
+            cpu,
+            ticks_per_second,
+        )?;
     }
     metrics
         .cpu_context_switches_total
-        .set(prometheus_u64(stats.context_switches));
+        .with_label_values(&[] as &[&str])
+        .set_absolute(stats.context_switches)?;
     metrics
         .cpu_boot_time_seconds
         .set(prometheus_u64(stats.boot_time));
     metrics
         .processes_forked_total
-        .set(prometheus_u64(stats.forks));
+        .with_label_values(&[] as &[&str])
+        .set_absolute(stats.forks)?;
     metrics
         .processes_running
         .set(stats.running.map_or(f64::NAN, prometheus_u64));
     metrics
         .processes_blocked
         .set(stats.blocked.map_or(f64::NAN, prometheus_u64));
+    Ok(())
 }
 
 fn collect_kernel_stats(metrics: &ProcfsMetrics) -> Result<(), String> {
@@ -416,8 +493,8 @@ fn collect_kernel_stats(metrics: &ProcfsMetrics) -> Result<(), String> {
     if ticks_per_second == 0 {
         return Err("invalid zero kernel clock tick frequency".to_owned());
     }
-    update_kernel_stats(metrics, &parse_kernel_stats(&content)?, ticks_per_second);
-    Ok(())
+    update_kernel_stats(metrics, &parse_kernel_stats(&content)?, ticks_per_second)
+        .map_err(|error| error.to_string())
 }
 
 fn update_diskstats(metrics: &ProcfsMetrics, stats: &[procfs::DiskStat], config: &AppConfig) {
@@ -987,9 +1064,7 @@ pub fn update_metrics(config: &AppConfig) -> CollectionReport {
     }
     if let Err(error) = collect_kernel_stats(metrics) {
         for metric in [
-            &metrics.cpu_context_switches_total,
             &metrics.cpu_boot_time_seconds,
-            &metrics.processes_forked_total,
             &metrics.processes_running,
             &metrics.processes_blocked,
         ] {
@@ -1055,13 +1130,19 @@ mod tests {
             ["total", "cpu0", "cpu7"]
         );
         assert_eq!(snapshot.running, None);
-        let metric = GaugeVec::new(
-            prometheus::Opts::new("test_cpu_ticks", "test"),
+        let metric = CounterVec::new(
+            prometheus::Opts::new("test_cpu_ticks_total", "test"),
             &["cpu", "mode"],
         )
         .unwrap();
+        let guest = CounterVec::new(
+            prometheus::Opts::new("test_guest_total", "test"),
+            &["cpu", "mode"],
+        )
+        .unwrap();
+        let iowait = GaugeVec::new(prometheus::Opts::new("test_iowait", "test"), &["cpu"]).unwrap();
         for cpu in &snapshot.cpus {
-            set_cpu_time(&metric, cpu, 300.0);
+            set_cpu_time(&metric, &guest, &iowait, cpu, 300.0).unwrap();
         }
         assert_eq!(metric.with_label_values(&["cpu0", "user"]).get(), 1.0);
         assert_eq!(
@@ -1072,7 +1153,105 @@ mod tests {
             prometheus::core::Collector::collect(&metric)[0]
                 .get_metric()
                 .len(),
-            13
+            12
+        );
+    }
+
+    #[test]
+    fn kernel_counters_preserve_resets_and_iowait_is_a_gauge() {
+        let registry = Registry::new();
+        let metrics = ProcfsMetrics::new(&registry);
+        for (cpu, ctxt, forks, expected_iowait) in [
+            ("cpu 300 0 0 0 600", "9007199254740993", "7", 2.0),
+            ("cpu 600 0 0 0 300", "4", "2", 1.0),
+        ] {
+            let input = format!("{cpu}\nctxt {ctxt}\nbtime 10\nprocesses {forks}\n");
+            let snapshot = parse_kernel_stats(&input).unwrap();
+            update_kernel_stats(&metrics, &snapshot, 300).unwrap();
+            assert_eq!(
+                metrics
+                    .cpu_context_switches_total
+                    .with_label_values(&[] as &[&str])
+                    .get(),
+                ctxt.parse::<u64>().unwrap()
+            );
+            assert_eq!(
+                metrics
+                    .processes_forked_total
+                    .with_label_values(&[] as &[&str])
+                    .get(),
+                forks.parse::<u64>().unwrap()
+            );
+            assert_eq!(
+                metrics
+                    .cpu_iowait_seconds
+                    .with_label_values(&["total"])
+                    .get(),
+                expected_iowait
+            );
+            let families = registry.gather();
+            let cpu = families
+                .iter()
+                .find(|f| f.name() == "cpu_seconds_total")
+                .unwrap();
+            assert_eq!(cpu.get_field_type(), prometheus::proto::MetricType::COUNTER);
+            assert_eq!(cpu.get_metric().len(), 4);
+        }
+        metrics.reset_dynamic();
+        assert!(!registry.gather().iter().any(|f| matches!(
+            f.name(),
+            "cpu_context_switches_total"
+                | "processes_forked_total"
+                | "cpu_seconds_total"
+                | "cpu_guest_seconds_total"
+                | "cpu_iowait_seconds"
+        )));
+    }
+
+    #[test]
+    fn guest_cpu_time_is_separate_from_primary_modes() {
+        let registry = Registry::new();
+        let metrics = ProcfsMetrics::new(&registry);
+        let row =
+            parse_cpu_times("cpu7", "100 50 20 300 10 5 7 3 40 15".split_whitespace()).unwrap();
+        set_cpu_time(
+            &metrics.cpu_seconds_total,
+            &metrics.cpu_guest_seconds_total,
+            &metrics.cpu_iowait_seconds,
+            &row,
+            1.0,
+        )
+        .unwrap();
+        let families = registry.gather();
+        let primary = families
+            .iter()
+            .find(|f| f.name() == "cpu_seconds_total")
+            .unwrap();
+        assert_eq!(primary.get_metric().len(), 7);
+        let sum: f64 = primary
+            .get_metric()
+            .iter()
+            .map(|m| m.get_counter().get_value())
+            .sum();
+        assert_eq!(sum, 485.0);
+        let guest = families
+            .iter()
+            .find(|f| f.name() == "cpu_guest_seconds_total")
+            .unwrap();
+        assert_eq!(guest.get_metric().len(), 2);
+        assert_eq!(
+            metrics
+                .cpu_guest_seconds_total
+                .with_label_values(&["cpu7", "guest"])
+                .get(),
+            40.0
+        );
+        assert_eq!(
+            metrics
+                .cpu_iowait_seconds
+                .with_label_values(&["cpu7"])
+                .get(),
+            10.0
         );
     }
 
