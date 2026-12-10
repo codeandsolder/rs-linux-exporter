@@ -10,13 +10,8 @@ use tokio::{runtime::Handle, sync::oneshot};
 
 static CLIENT: OnceLock<Client> = OnceLock::new();
 
-pub fn start(
-    config: &'static AppConfig,
-    runtime: Handle,
-) -> io::Result<Option<oneshot::Receiver<Error>>> {
-    let Some(url) = config.push_url.as_deref() else {
-        return Ok(None);
-    };
+pub fn start(config: &'static AppConfig, runtime: Handle) -> io::Result<oneshot::Receiver<Error>> {
+    let url = config.push_url.as_str();
 
     CLIENT
         .set(
@@ -45,7 +40,7 @@ pub fn start(
             let error = run_sampler(sender, interval, &runtime);
             let _ = failure_tx.send(error);
         })?;
-    Ok(Some(failure_rx))
+    Ok(failure_rx)
 }
 
 fn handle_submission(result: Result<(), Error>) -> Result<(), Error> {
@@ -107,7 +102,7 @@ fn health_family(observation: HealthMetric) -> MetricFamily {
 }
 
 /// Generate the sender health families from one point-in-time client snapshot.
-/// Both pull formats and the active push sampler consume these same families.
+/// The push sampler consumes these families.
 pub fn metric_families() -> impl Iterator<Item = MetricFamily> {
     CLIENT
         .get()
@@ -121,7 +116,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn push_health_contract_matches_schema_and_both_expositions() {
+    fn push_health_contract_matches_schema_and_text() {
         let snapshot = lurkmoar::HealthSnapshot {
             attempts_total: 123,
             outstanding_payloads: 17,
@@ -137,13 +132,9 @@ mod tests {
             .collect::<Vec<_>>();
         let families = snapshot.metrics().map(health_family);
         assert_eq!(documented.len(), families.len());
-        let refs = families.iter().collect::<Vec<_>>();
-        let json = crate::exposition::json_from_families(&refs).unwrap();
-        let rows: Vec<serde_json::Value> = serde_json::from_str(&json).unwrap();
         let text = prometheus::TextEncoder::new()
             .encode_to_string(&families)
             .unwrap();
-        assert_eq!(rows.len(), families.len());
         for (observation, family) in snapshot.metrics().into_iter().zip(&families) {
             let name = family.name();
             let metric = documented
@@ -161,11 +152,7 @@ mod tests {
                 &[] as &[serde_json::Value]
             );
             assert!(text.contains(&format!("# TYPE {name} {}\n", observation.kind.as_str())));
-            let row = rows.iter().find(|row| row["_name_"] == name).unwrap();
-            assert_eq!(
-                row["_value_"].as_f64(),
-                Some(prometheus_u64(observation.value))
-            );
+            assert!(text.contains(&format!("{name} {}\n", prometheus_u64(observation.value))));
         }
         assert!(text.contains("metrics_push_attempts_total 123\n"));
         assert!(text.contains("metrics_push_outstanding_payloads 17\n"));

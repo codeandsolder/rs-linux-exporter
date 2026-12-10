@@ -1,5 +1,5 @@
 # rs-linux-exporter
-Prometheus-compatible Linux metrics exporter written in Rust.
+Push-only Linux host telemetry exporter written in Rust, using lurkmoar for delivery.
 
 ## Overview
 rs-linux-exporter aims to provide the most important Linux host metrics with a
@@ -8,7 +8,7 @@ dependencies (especially tools and unsafe languages) to keep the binary small
 and the software reliable.
 
 ## Goals
-- Provide essential Linux metrics for Prometheus scraping
+- Push timestamped Linux metrics to VictoriaMetrics/Liberta-compatible receivers
 - Keep the binary size small and startup time fast
 - Avoid external tool dependencies and unsafe language bindings
 - Favor correctness, safety, and predictable performance
@@ -109,11 +109,9 @@ If sensors are missing:
 
 See [lm_sensors ArchWiki](https://wiki.archlinux.org/title/Lm_sensors) for detailed guidance.
 
-HTTP admission is bounded to 128 live connections and 16 concurrent HTTP/2 streams per connection. Excess TCP connections remain in the kernel listen backlog until a slot is available. The first complete HTTP request must arrive within 30 seconds after the transport handshake, including protocol detection and HTTP/2 setup; established connections retain their normal keepalive behavior.
-
 ## Configuration
 
-Configuration is optional. Create a `config.toml` file in the working directory.
+Create a `config.toml` file in the working directory with a required `push_url`. The exporter opens no TCP listening socket. Existing configurations must remove `bind`, `allowed_ip`, `auth_token`, `tls_cert`, `tls_key`, `log_denied_requests` and `log_404_requests` before upgrading.
 
 ## Debian/Ubuntu Packages
 
@@ -135,14 +133,13 @@ Defaults when installed from `.deb`:
 - Auto-enabled on install
 - Config path: `/etc/rs-linux-exporter/config.toml`
 - Working directory: `/etc/rs-linux-exporter`
-- Bind address: `127.0.0.1:23311`
-- Allowed clients: `127.0.0.0/8`
+- Configure the push destination before the service starts successfully
 
 The packaged service keeps the host filesystem read-only, with systemd-managed
 writable directories `/var/lib/rs-linux-exporter` (default push spool) and
 `/run/rs-linux-exporter` (optional plugin socket). Device nodes, `/proc`, kernel
 logs, and read-only clock queries remain accessible. The capability bounding set
-retains network administration/raw sockets, privileged port binding, filesystem
+retains network administration/raw sockets, filesystem
 permission bypass for protected telemetry and Unix sockets, and ATA/NVMe SMART
 access (`CAP_SYS_RAWIO` and `CAP_SYS_ADMIN`); mount, module, reboot and swap
 syscalls are blocked rather than using a broad syscall allowlist.
@@ -155,7 +152,7 @@ unit or configuration. Hosts without NVMe SMART can remove `CAP_SYS_ADMIN` from
 an overridden capability list; only drop other capabilities after disabling or
 validating the corresponding collectors.
 
-To change the bind address or allowed clients, edit `/etc/rs-linux-exporter/config.toml` and restart:
+To configure the push destination, edit `/etc/rs-linux-exporter/config.toml` and restart:
 
 ```bash
 sudo systemctl restart rs-linux-exporter
@@ -224,7 +221,7 @@ systemd_detailed_metrics = false
 
 # IPMI uses a single background refresh, with a total collection deadline
 # and a maximum two-second command receive timeout. A blocked kernel call
-# retains its single worker reservation; scrapes continue independently.
+# retains its single worker reservation; collection continues independently.
 ipmi_interval_seconds = 30
 ipmi_timeout_ms = 10000
 # IPMI sensor_key encodes owner address:channel:LUN:sensor number.
@@ -250,7 +247,7 @@ ntp_timeout_ms = 3000
 
 # Generic active network probes. Empty by default, so the exporter generates no
 # external probe traffic unless targets are explicitly configured. Expensive
-# traceroutes refresh in a background worker and never block /metrics.
+# traceroutes refresh in a background worker and never block metric collection.
 # At most eight target jobs run concurrently per collector refresh.
 # Hostname traceroutes use GNU getent (libc-bin); DNS resolution and mtr share
 # the configured traceroute deadline.
@@ -279,12 +276,10 @@ tailscale_probe_tsmp = true
 tailscale_probe_icmp = true
 tailscale_external_traceroute = true
 
-# Optional active push. Samples are timestamped when collected and sent as
+# Required active push. Samples are timestamped when collected and sent as
 # gzip-compressed Prometheus text. Temporary admission errors do not stop the
 # sampler; a closed delivery worker terminates the service for supervised restart.
-# The HTTP /metrics endpoint remains available
-# for compatibility/debugging but is not involved in the push path.
-# push_url = "http://127.0.0.1:8428/api/v1/import/prometheus?extra_label=instance=myhost&extra_label=resolution=raw"
+push_url = "http://127.0.0.1:8428/api/v1/import/prometheus?extra_label=instance=myhost&extra_label=resolution=raw"
 # push_interval_ms = 1000
 # push_timeout_ms = 1000
 # push_spill_after_seconds = 10
@@ -297,7 +292,7 @@ tailscale_external_traceroute = true
 # bounded prefixes of interrupted reads; independent streams retry failures.
 
 # Optional push-plugin endpoint. Plugins send bounded TTL snapshots over a Unix
-# stream socket; scrapes only read the last accepted snapshot and never call the
+# stream socket; collection only reads the last accepted snapshot and never call the
 # plugin synchronously. The socket is created mode 0660.
 # plugin_socket = "/run/rs-linux-exporter/plugins.sock"
 
@@ -306,24 +301,6 @@ tailscale_external_traceroute = true
 # thermal, rapl, power_supply, pressure, nvme, smart, edac, netdev_sysfs, wireless, amdgpu, nfs, nfsd, numa, zfs
 disabled_datasources = ["thermal", "conntrack"]
 
-# Restrict /metrics access to these IPs/CIDRs (supports single IPs and CIDR notation)
-allowed_ip = ["127.0.0.0/8", "10.0.0.0/8", "192.168.1.100"]
-
-# Bind address for the HTTP server
-bind = "127.0.0.1:9100"
-
-# Log denied /metrics requests
-log_denied_requests = true
-
-# Log 404 requests
-log_404_requests = false
-
-# TLS certificate and key paths (both required to enable HTTPS)
-# tls_cert = "/etc/rs-linux-exporter/cert.pem"
-# tls_key = "/etc/rs-linux-exporter/key.pem"
-
-# Bearer token for authentication (optional)
-# auth_token = "your-secret-token-here"
 ```
 
 
@@ -331,11 +308,10 @@ log_404_requests = false
 
 Delivery/retry/spooling is provided by [`lurkmoar`](https://github.com/codeandsolder/lurkmoar-rs); this exporter only owns the collection schedule.
 
-When `push_url` is set, the exporter actively collects and timestamps one complete
+The exporter actively collects and timestamps one complete
 metric snapshot every `push_interval_ms`. Successful batches remain RAM-only and
 are sent directly to the configured HTTP endpoint. Prometheus metadata comments
-are omitted from pushed batches; `/metrics` still exposes the normal full text
-format.
+are omitted from pushed batches.
 
 A send failure starts an outage timer. Pending timestamped batches stay in RAM
 until `push_spill_after_seconds` elapses, then the entire pending group is written
@@ -348,7 +324,7 @@ chunk would exceed `push_spool_max_bytes`, that pending chunk is dropped and
 `metrics_push_dropped_batches_total` is incremented. Normal operation therefore
 causes no metric-spool disk writes. `metrics_push_spool_bytes`,
 `metrics_push_pending_batches`, `metrics_push_failures_total`, and
-`metrics_push_last_success_unixtime` expose sender health. All 20 typed delivery health observations are included in both pull formats and in active push snapshots; the catalog is in METRICS.md.
+`metrics_push_last_success_unixtime` expose sender health. All 20 typed delivery health observations are included in push snapshots; the catalog is in METRICS.md.
 
 For VictoriaMetrics/Liberta, use `/api/v1/import/prometheus`; query parameters such
 as repeated `extra_label=` values can identify the host and retention tier. A
@@ -377,249 +353,15 @@ idempotent enough without sender-side transactional state.
 }
 ```
 
-Metric families use the reserved, collision-free namespace `plugin_metric_<plugin-length>_<plugin>_<name>` (for example `plugin_metric_8_searxrs2_requests_total`). The length is the ASCII plugin-name byte count. Protocol version 2 is required. Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family (the JSON exposition keys `_name_` and `_value_` are reserved), and stale snapshot payloads are discarded after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible for up to one hour after expiry (or until an expired slot is reclaimed for a new publisher). Only 64 publishers may be active; an expired publisher cannot permanently exhaust admission.
+Metric families use the reserved, collision-free namespace `plugin_metric_<plugin-length>_<plugin>_<name>` (for example `plugin_metric_8_searxrs2_requests_total`). The length is the ASCII plugin-name byte count. Protocol version 2 is required. Counter, gauge, and untyped snapshots are supported. Messages are capped at 1 MiB and must arrive within a two-second frame deadline, plugin/metric/sample/label counts are bounded, labels must use one stable schema per family, and stale snapshot payloads are discarded after their declared TTL. `plugin_snapshot_age_seconds{plugin=...}` and `plugin_snapshot_valid{plugin=...}` remain visible for up to one hour after expiry (or until an expired slot is reclaimed for a new publisher). Only 64 publishers may be active; an expired publisher cannot permanently exhaust admission.
 
-This is intentionally not shared-memory IPC: metric snapshots are tiny and infrequent, while Unix sockets give a simpler failure and permission model. Plugins never execute on the Prometheus scrape path.
-
-## Token Authentication
-
-rs-linux-exporter supports optional Bearer token authentication. When configured, all requests to `/metrics` and `/metrics.json` must include a valid `Authorization` header.
-
-### Configuration
-
-Add the `auth_token` option to your config.toml:
-
-```toml
-auth_token = "your-secret-token-here"
-```
-
-When `auth_token` is set, requests without a valid token receive HTTP 401 Unauthorized. When not set, token authentication is disabled.
-
-### Generating a Secure Token
-
-Generate a cryptographically secure random token:
-
-```bash
-# Using openssl (recommended)
-openssl rand -base64 32
-
-# Using /dev/urandom
-head -c 32 /dev/urandom | base64
-
-# Example output: K7gNU3sdo+OL0wNhqoVWhr3g6s1xYv72ol/pe/Unols=
-```
-
-Because `config.toml` then holds a secret, keep it unreadable by other
-users. The Debian package installs it mode 0640; if you deploy it yourself:
-
-```bash
-chmod 0640 /etc/rs-linux-exporter/config.toml
-```
-
-### Testing with curl
-
-```bash
-# With token authentication
-curl -H "Authorization: Bearer your-secret-token-here" http://localhost:9100/metrics
-
-# Without token (will fail with 401 if auth_token is configured)
-curl http://localhost:9100/metrics
-```
-
-### Prometheus Configuration
-
-Configure Prometheus to send the Bearer token:
-
-```yaml
-scrape_configs:
-  - job_name: 'linux-exporter'
-    authorization:
-      type: Bearer
-      credentials: your-secret-token-here
-    static_configs:
-      - targets: ['hostname:9100']
-```
-
-Or use a credentials file for better security:
-
-```yaml
-scrape_configs:
-  - job_name: 'linux-exporter'
-    authorization:
-      type: Bearer
-      credentials_file: /etc/prometheus/exporter-token.txt
-    static_configs:
-      - targets: ['hostname:9100']
-```
-
-Create the credentials file:
-
-```bash
-echo -n "your-secret-token-here" | sudo tee /etc/prometheus/exporter-token.txt
-sudo chmod 600 /etc/prometheus/exporter-token.txt
-sudo chown prometheus:prometheus /etc/prometheus/exporter-token.txt
-```
-
-### Combined with TLS
-
-For production environments, combine token authentication with TLS for encrypted transport:
-
-```toml
-tls_cert = "/etc/rs-linux-exporter/cert.pem"
-tls_key = "/etc/rs-linux-exporter/key.pem"
-auth_token = "your-secret-token-here"
-```
-
-Prometheus config for HTTPS with token auth:
-
-```yaml
-scrape_configs:
-  - job_name: 'linux-exporter'
-    scheme: https
-    authorization:
-      type: Bearer
-      credentials_file: /etc/prometheus/exporter-token.txt
-    tls_config:
-      # For self-signed certificates:
-      insecure_skip_verify: true
-      # Or with CA verification:
-      # ca_file: /path/to/ca.pem
-    static_configs:
-      - targets: ['hostname:9100']
-```
-
-## TLS/HTTPS Support
-
-rs-linux-exporter supports optional TLS encryption. To enable HTTPS, add both `tls_cert` and `tls_key` to your config.toml:
-
-```toml
-tls_cert = "/etc/rs-linux-exporter/cert.pem"
-tls_key = "/etc/rs-linux-exporter/key.pem"
-```
-
-Both options must be specified for TLS to be enabled. If only one is provided, the server runs in HTTP mode.
-
-### Self-Signed Certificates (Testing/Internal Use)
-
-For internal networks or testing, generate a self-signed certificate:
-
-```bash
-# Create directory for certificates
-sudo mkdir -p /etc/rs-linux-exporter
-
-# Generate self-signed certificate (valid for 365 days)
-sudo openssl req -x509 -newkey rsa:4096 -nodes \
-    -keyout /etc/rs-linux-exporter/key.pem \
-    -out /etc/rs-linux-exporter/cert.pem \
-    -days 365 \
-    -subj "/CN=$(hostname)"
-
-# Set appropriate permissions
-sudo chmod 600 /etc/rs-linux-exporter/key.pem
-sudo chmod 644 /etc/rs-linux-exporter/cert.pem
-```
-
-For certificates valid for multiple hostnames or IPs:
-
-```bash
-sudo openssl req -x509 -newkey rsa:4096 -nodes \
-    -keyout /etc/rs-linux-exporter/key.pem \
-    -out /etc/rs-linux-exporter/cert.pem \
-    -days 365 \
-    -subj "/CN=$(hostname)" \
-    -addext "subjectAltName=DNS:$(hostname),DNS:localhost,IP:127.0.0.1"
-```
-
-### Let's Encrypt with Certbot
-
-For production environments with a public domain, use Let's Encrypt for free trusted certificates.
-
-#### Install Certbot
-
-```bash
-# Debian/Ubuntu
-sudo apt install certbot
-
-# RHEL/CentOS/Fedora
-sudo dnf install certbot
-
-# Arch Linux
-sudo pacman -S certbot
-```
-
-#### Obtain Certificate
-
-```bash
-# Standalone mode (temporarily binds to port 80)
-sudo certbot certonly --standalone -d metrics.example.com
-
-# Or use webroot if you have a web server
-sudo certbot certonly --webroot -w /var/www/html -d metrics.example.com
-```
-
-#### Configure rs-linux-exporter
-
-Certbot stores certificates in `/etc/letsencrypt/live/<domain>/`. Update config.toml:
-
-```toml
-tls_cert = "/etc/letsencrypt/live/metrics.example.com/fullchain.pem"
-tls_key = "/etc/letsencrypt/live/metrics.example.com/privkey.pem"
-```
-
-Note: The exporter process needs read access to the private key. Either run as root, or adjust permissions:
-
-```bash
-# Option 1: Add exporter user to ssl-cert group (Debian/Ubuntu)
-sudo usermod -aG ssl-cert exporter-user
-
-# Option 2: Use ACLs
-sudo setfacl -m u:exporter-user:r /etc/letsencrypt/live/metrics.example.com/privkey.pem
-sudo setfacl -m u:exporter-user:rx /etc/letsencrypt/live/metrics.example.com/
-sudo setfacl -m u:exporter-user:rx /etc/letsencrypt/archive/metrics.example.com/
-```
-
-#### Auto-Renewal
-
-Certbot sets up automatic renewal. To reload the exporter after renewal, create a deploy hook:
-
-```bash
-sudo tee /etc/letsencrypt/renewal-hooks/deploy/rs-linux-exporter.sh << 'EOF'
-#!/bin/bash
-systemctl restart rs-linux-exporter
-EOF
-sudo chmod +x /etc/letsencrypt/renewal-hooks/deploy/rs-linux-exporter.sh
-```
-
-Test renewal with: `sudo certbot renew --dry-run`
-
-### Prometheus Configuration for HTTPS
-
-Update your Prometheus scrape config to use HTTPS:
-
-```yaml
-scrape_configs:
-  - job_name: 'linux-exporter'
-    scheme: https
-    # For self-signed certificates:
-    tls_config:
-      insecure_skip_verify: true
-    # Or with CA verification:
-    # tls_config:
-    #   ca_file: /path/to/ca.pem
-    static_configs:
-      - targets: ['hostname:9100']
-```
+This is intentionally not shared-memory IPC: metric snapshots are tiny and infrequent, while Unix sockets give a simpler failure and permission model. Plugins never execute on the collection path.
 
 ## Contributing
 
 The fork is distributed as GitHub release binaries and distribution packages,
 or built from its locked Git checkout. It is not published to crates.io because
 its first-party Git dependencies and workspace patches must be preserved.
-
-The direct BTLS and Tokio-BTLS pins must match the BTLS source revision in
-Wreq, which is pinned by lurkmoar. Advance this dependency chain together;
-updating BTLS directly to its latest commit can create conflicting native
-library identities. The Rust CI gate validates the resolved dependency graph.
 
 Please check dependency freshness and binary size when submitting changes.
 
@@ -634,18 +376,8 @@ Recommended checks:
 ## Status
 This project is a work in progress.
 
-### Active push and bounded outage spill
-
-When `push_url` is set, the exporter actively collects and timestamps one complete metric snapshot every `push_interval_ms`. Successful batches remain RAM-only and are sent directly to the configured HTTP endpoint. The `/metrics` endpoint remains available for compatibility and debugging but is not involved in the push path.
-
-A send failure starts an outage timer. Pending timestamped batches stay in RAM until `push_spill_after_seconds` elapses, then the entire pending group is written as one spool file. Additional outage data is flushed at the same cadence. On recovery, spool files are replayed oldest-first before current RAM batches and are removed only after successful delivery.
-
-The spool is deliberately bounded rather than a database or WAL. If writing the next chunk would exceed `push_spool_max_bytes`, that pending chunk is dropped and `metrics_push_dropped_batches_total` is incremented. Normal operation therefore causes no metric-spool disk writes. Sender health is exposed through `metrics_push_spool_bytes`, `metrics_push_pending_batches`, `metrics_push_failures_total`, and `metrics_push_last_success_unixtime`.
-
-For VictoriaMetrics/Liberta, point `push_url` at `/api/v1/import/prometheus`; repeated `extra_label=` query parameters can identify the host and retention tier. A small server-side dedup interval handles the narrow replay window after an ambiguous HTTP acknowledgement without sender-side transactional state.
-
 ### Release-based self-updates
 
-The repository publishes a generic `x86_64` GNU/Linux binary and SHA-256 file on GitHub Releases. `packaging/rs-linux-exporter-update`, together with the matching systemd service and timer, provides an optional unattended updater. It checks the latest non-prerelease release, verifies the published checksum, atomically replaces `/usr/local/bin/rs-linux-exporter`, restarts the service, probes the loopback `/metrics` endpoint, and rolls back if the new process fails validation.
+The repository publishes a generic `x86_64` GNU/Linux binary and SHA-256 file on GitHub Releases. `packaging/rs-linux-exporter-update`, together with the matching systemd service and timer, provides an optional unattended updater. It checks the latest non-prerelease release, verifies the published checksum, atomically replaces `/usr/local/bin/rs-linux-exporter`, restarts the service, waits for systemd startup readiness and checks that the restarted service stays active with the same main PID, and rolls back if the new process fails validation.
 
 The timer checks roughly hourly with randomized delay. The updater stores only the installed release tag under `/var/lib/rs-linux-exporter`; it does not require a Git checkout or GitHub credentials.

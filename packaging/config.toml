@@ -1,5 +1,4 @@
 disabled_datasources = ["thermal"]
-allowed_ip = ["127.0.0.0/8"]
-bind = "127.0.0.1:23311"
-log_denied_requests = true
-log_404_requests = false
+
+# Set the required push destination before starting the service.
+# push_url = "http://127.0.0.1:8428/api/v1/import/prometheus"

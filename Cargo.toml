@@ -1,6 +1,6 @@
 [package]
 name = "rs-linux-exporter"
-version = "0.1.16"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
@@ -14,22 +14,13 @@ categories = ["command-line-utilities", "network-programming"]
 [dependencies]
 prometheus = { version = "0.14", default-features = false }
 procfs = { version = "0.18", default-features = false }
-bytes = "1"
-http-body-util = "0.1"
-hyper = { version = "1", features = ["server", "http1", "http2"] }
-hyper-util = { version = "0.1", features = ["server-auto", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "signal", "sync", "time"] }
-# Keep both BTLS revisions identical to the Wreq revision selected by lurkmoar.
-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416", features = ["static-cxx-runtime"] }
-tokio-btls = { git = "https://github.com/codeandsolder/btls-fast.git", rev = "b3fff76884844d084ecd9e606abb9eb433234416" }
 netlink-bindings = { version = "0.3.5", features = ["conntrack"] }
 rustix = { version = "1.1", features = ["event", "fs", "net", "process", "system"] }
 toml = "1.0.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.145"
-ipnet = "2"
 ipmi-rs = { version = "0.6.0", default-features = false, features = ["unix-file"] }
-subtle = "2.6"
 wait-timeout = "0.2.1"
 futures-util = "0.3.31"
 zbus_systemd = { version = "0.26201.0", default-features = false, features = ["systemd1", "zbus-async-tokio"] }
@@ -37,11 +28,14 @@ regex = "1"
 rtime-clock = { version = "0.17.0", default-features = false }
 etc-os-release = { version = "0.2.0", features = ["date"] }
 jiff = { version = "1", default-features = false, features = ["std"] }
-lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "831c87c6889d8e3984e049f24dff79991c9abaf5" }
+lurkmoar = { version = "0.1.0", git = "https://github.com/codeandsolder/lurkmoar-rs", rev = "831c87c6889d8e3984e049f24dff79991c9abaf5", features = ["static-cxx-runtime"] }
 
 [dev-dependencies]
+bytes = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
-hyper = { version = "1", features = ["client"] }
 tempfile = "3"
 
 [workspace.lints.rust]
@@ -80,7 +74,6 @@ private_intra_doc_links = "warn"
 missing_crate_level_docs = "warn"
 
 [patch.crates-io]
-rtime-clock = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/rtime-clock" }
 prometheus = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/prometheus-text" }
 ipmi-rs = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ipmi-transports" }
 ipmi-rs-core = { git = "https://github.com/codeandsolder/cargo-patches.git", branch = "generated/ipmi-transports" }
