@@ -64,7 +64,7 @@ jobs:
       - name: Install target distribution build and test dependencies
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config dpkg-dev systemd tar zstd cmake clang libclang-dev
+          apt-get install -y --no-install-recommends ca-certificates curl git jq build-essential pkg-config dpkg-dev systemd tar zstd cmake clang libclang-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Trust the mounted checkout in the container
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
