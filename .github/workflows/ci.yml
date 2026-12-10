@@ -18,7 +18,7 @@ jobs:
     name: Rust Linux checks and tests
     permissions:
       contents: read
-    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@90570c900dd82063f22459ae01eaf7a6c05e22a7 # main
+    uses: codeandsolder/ci-workflows/.github/workflows/rust-sccache.yml@27073f3ec1a8e1ab0181c9bd46dbc33e7a4154ca # main
     with:
       runner: ubuntu-26.04
       apt-packages: cmake clang libclang-dev
